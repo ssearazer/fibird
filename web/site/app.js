@@ -159,7 +159,8 @@ const judges = {};
 async function judge(id) {
   const self = judges[id] = { wake: null };
   let engine;
-  try { engine = await Engines.open(id); } catch (e) { $('ev-' + id).children[2].textContent = 'не запустился: ' + e.message; return; }
+  const open = async () => { const e = await Engines.open(id); e.useBook(false); return e; };
+  try { engine = await open(); } catch (e) { $('ev-' + id).children[2].textContent = 'не запустился: ' + e.message; return; }
   while (true) {
     const r = round, at = view, fen = fens[at], store = evals[at], v = store[id];
     const level = !v ? 0 : store[id + '-pass'] || 0;
@@ -175,7 +176,7 @@ async function judge(id) {
       store[id + '-pass'] = level + 1;
     } catch (e) {
       engine.close();
-      try { engine = await Engines.open(id); } catch { return; }
+      try { engine = await open(); } catch { return; }
     }
   }
 }
@@ -265,7 +266,7 @@ function options() {
 }
 function labels() {
   $('p-timeout').textContent = timeText('p-time'); $('m-timeout').textContent = timeText('m-time');
-  $('p-timebox').hidden = $('p-level').value !== '3';
+  $('p-timebox').hidden = $('p-bookbox').hidden = $('p-level').value !== '3';
 }
 addEventListener('input', () => { labels(); save(); });
 $('p-level').addEventListener('change', () => refresh());
@@ -280,9 +281,11 @@ async function reply() {
     if (opponent?.id !== id || opponent.engine.dead) { opponent?.engine.close(); opponent = null; const engine = await Engines.open(id); opponent = { id, engine }; }
     if (r !== round) return;
     const engine = opponent.engine, began = Date.now();
+    engine.useBook($('p-book').checked);
     const out = await engine.think(gameNow(), level || { ms: TIMES[$('p-time').value] }, (i) => { if (r === round && !level) { info[side] = `глубина ${i.depth}`; $(side === (flipped ? 'b' : 'w') ? 'bottom' : 'top').children[2].textContent = info[side]; } });
     if (level) await wait(Math.max(0, 350 - (Date.now() - began)));
     if (r !== round) return;
+    if (out.book) { info[side] = 'ход из книги'; await wait(250); if (r !== round) return; }
     thinking = false;
     let best = out.best;
     if (level && out.lines.length > 1) {
@@ -331,7 +334,7 @@ function performance() {
 }
 async function runMatch(m) {
   try {
-    for (const i of [0, 1]) { m.engines[i] = await Engines.open(m.ids[i]); if (m.stop) return; }
+    for (const i of [0, 1]) { m.engines[i] = await Engines.open(m.ids[i]); if (m.stop) return; m.engines[i].useBook(m.book); await m.engines[i].bookReady; }
     for (m.game = 1; m.game <= m.games && !m.stop; m.game++) {
       // Каждый дебют играется дважды со сменой цвета.
       const swap = m.game % 2 === 0;
@@ -350,12 +353,14 @@ async function runMatch(m) {
         try {
           const out = await m.engines[k].think(gameNow(), { ms: m.ms }, (i) => { info[turn] = `глубина ${i.depth}, ${text(white(i, fens[fens.length - 1]))}`; });
           if (m.stop) break;
+          if (out.book) { info[turn] = 'ход из книги'; await wait(200); if (m.stop) break; }
           if (!push(out.best || '')) finish(turn === 'w' ? '0-1' : '1-0', 'невозможный ход соперника');
         } catch (e) {
           if (m.stop) break;
           finish(turn === 'w' ? '0-1' : '1-0', `${m.names[k]}: ${e.message}`);
           m.engines[k].close();
           m.engines[k] = await Engines.open(m.ids[k]);
+          m.engines[k].useBook(m.book);
         }
         refresh();
       }
@@ -384,7 +389,7 @@ $('f-match').onsubmit = (e) => {
   stopMatch();
   const ids = [$('m-a').value, $('m-b').value], names = ids.map((i) => Engines.get(i).name);
   if (names[0] === names[1]) { names[0] += ' (1)'; names[1] += ' (2)'; }
-  match = { ids, names, engines: [], games: Math.max(1, Math.min(1000, +$('m-games').value || 1)), ms: TIMES[$('m-time').value], win: [0, 0], draw: 0, game: 1, base: Math.floor(Math.random() * OPENINGS.length) };
+  match = { ids, names, book: $('m-book').checked, engines: [], games: Math.max(1, Math.min(1000, +$('m-games').value || 1)), ms: TIMES[$('m-time').value], win: [0, 0], draw: 0, game: 1, base: Math.floor(Math.random() * OPENINGS.length) };
   reset(null); players = { w: names[0], b: names[1] }; flipped = false;
   buttons(); drawScore(); refresh();
   $('status').textContent = 'Запускаю движки…';
@@ -429,14 +434,15 @@ $('drop').ondragleave = () => $('drop').classList.remove('over');
 $('drop').ondrop = (e) => { e.preventDefault(); $('drop').classList.remove('over'); upload(e.dataTransfer.files); };
 
 /* ---------- память и запуск ---------- */
-const FIELDS = ['p-engine', 'p-level', 'p-color', 'p-time', 'm-a', 'm-b', 'm-time', 'm-games'];
+const FIELDS = ['p-engine', 'p-level', 'p-color', 'p-time', 'm-a', 'm-b', 'm-time', 'm-games'], CHECKS = ['p-book', 'm-book'];
 function save() {
-  try { localStorage.setItem('fibird', JSON.stringify({ fields: Object.fromEntries(FIELDS.map((f) => [f, $(f).value])), game: mode === 'play' ? { start, human, flipped, moves: moves.map((m) => m.uci), resigned: reason === 'соперник сдался' } : null })); } catch {}
+  try { localStorage.setItem('fibird', JSON.stringify({ fields: Object.fromEntries(FIELDS.map((f) => [f, $(f).value])), checks: Object.fromEntries(CHECKS.map((f) => [f, $(f).checked])), game: mode === 'play' ? { start, human, flipped, moves: moves.map((m) => m.uci), resigned: reason === 'соперник сдался' } : null })); } catch {}
 }
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem('fibird') || '{}');
     for (const [k, v] of Object.entries(s.fields || {})) if (FIELDS.includes(k) && ($(k).tagName !== 'SELECT' || [...$(k).options].some((o) => o.value === v))) $(k).value = v;
+    for (const f of CHECKS) if (typeof s.checks?.[f] === 'boolean') $(f).checked = s.checks[f];
     if (s.game?.moves.length && !s.game.resigned) { reset(s.game.start); human = s.game.human; flipped = s.game.flipped; s.game.moves.every((m) => push(m)); }
   } catch { reset(null); }
 }

@@ -79,7 +79,8 @@ aside{display:grid;gap:14px;background:var(--card);border-radius:12px;padding:16
 form{display:grid;gap:12px;margin:0}
 label,fieldset{display:grid;gap:4px;font-size:14px;color:var(--soft);border:0;padding:0;margin:0}
 label output{color:var(--ink);font-weight:600}
-select,input[type=text],input[type=number]{width:100%;min-height:44px;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:8px;padding:0 12px}
+select,input[type=text],input[type=number]{width:100%;min-height:44px;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--rule);border-radius:8px;padding:0 8px}
+label.tick{display:flex;align-items:center;gap:10px;min-height:44px;font-size:16px;color:var(--ink)}.tick input{width:22px;height:22px;accent-color:var(--hot);margin:0}
 input[type=range]{width:100%;height:32px;accent-color:var(--hot)}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1 1 auto}
@@ -113,11 +114,13 @@ footer{grid-column:1/-1;color:var(--soft);font-size:14px;padding-block:8px 16px}
       <label>Мой цвет<select id="p-color"><option value="w">Белые</option><option value="b">Чёрные</option><option value="r">Случайный</option></select></label>
     </div>
     <label id="p-timebox"><span>Время на ход: <output id="p-timeout"></output></span><input type="range" id="p-time" min="0" max="6" value="3"></label>
+    <label class="tick" id="p-bookbox"><input type="checkbox" id="p-book" checked>FIBird играет дебют по книге</label>
     <button class="btn main">Новая партия</button>
   </form>
   <form id="f-match" hidden>
     <div class="two"><label>Движок 1<select id="m-a"></select></label><label>Движок 2<select id="m-b"></select></label></div>
     <div class="two"><label><span>Время на ход: <output id="m-timeout"></output></span><input type="range" id="m-time" min="0" max="6" value="2"></label><label>Партий<input type="number" id="m-games" min="1" max="1000" value="10" inputmode="numeric"></label></div>
+    <label class="tick"><input type="checkbox" id="m-book" checked>FIBird играет дебют по книге</label>
     <div class="row"><button class="btn main" id="m-start">Начать матч</button><button type="button" class="btn" id="m-pause" hidden>Пауза</button><button type="button" class="btn" id="m-stop" hidden>Остановить</button></div>
     <div id="score" hidden></div>
   </form>
@@ -129,7 +132,7 @@ footer{grid-column:1/-1;color:var(--soft);font-size:14px;padding-block:8px 16px}
   <div class="drop" id="drop"><button class="btn" id="b-upload" type="button">Загрузить движок</button><input type="file" id="file" multiple hidden><p id="up-msg"></p></div>
   <details><summary>Начать с позиции (FEN)</summary><input type="text" id="fen" aria-label="FEN" placeholder="Вставь FEN, затем нажми «Новая партия»" spellcheck="false" autocomplete="off"></details>
 </aside>
-<footer>Шкалы показывают шансы белых: левая от FIBird, правая от Stockfish. Рейтинги примерные, в шкале CCRL Blitz; уровни измерены для FIBird на компьютере. Stockfish.js распространяется по <a href="https://github.com/nmrugg/stockfish.js">лицензии GPLv3</a>.</footer>
+<footer>Шкалы показывают шансы белых: левая от FIBird, правая от Stockfish. Дебютная книга собрана из партий <a href="https://database.nikonoel.fr/">Lichess Elite</a>. Рейтинги примерные, в шкале CCRL Blitz; уровни измерены для FIBird на компьютере. Stockfish.js распространяется по <a href="https://github.com/nmrugg/stockfish.js">лицензии GPLv3</a>.</footer>
 </main>
 <script src="chess.js"></script><script src="pieces.js"></script><script src="engines.js"></script><script src="app.js"></script>
 </body></html>

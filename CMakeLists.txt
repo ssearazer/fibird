@@ -16,7 +16,7 @@ target_compile_options(core PUBLIC -march=${ARCH} -Wall -Wextra -Wno-missing-bra
 target_compile_definitions(core PRIVATE NETWORK_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/fibird.nnue")
 set_source_files_properties(src/nnue.cpp PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/fibird.nnue)
 target_link_libraries(core PUBLIC Threads::Threads)
-add_executable(fibird src/main.cpp)
+add_executable(fibird src/main.cpp src/book.cpp)
 target_link_libraries(fibird PRIVATE core)
 if(WIN32)
   enable_language(RC)
@@ -31,3 +31,8 @@ target_compile_options(train PRIVATE -ffast-math)
 target_link_libraries(train PRIVATE core)
 add_executable(lab EXCLUDE_FROM_ALL src/lab.cpp)
 target_link_libraries(lab PRIVATE core)
+add_executable(bookmaker EXCLUDE_FROM_ALL src/bookmaker.cpp src/book.cpp)
+target_link_libraries(bookmaker PRIVATE core)
+
+# The engine looks for its opening book next to the executable.
+add_custom_command(TARGET fibird POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/res/fibird.bin $<TARGET_FILE_DIR:fibird>/fibird.bin)

@@ -88,13 +88,22 @@ class Uci {
     const pos = (game.start ? 'position fen ' + game.start : 'position startpos') + (game.moves.length ? ' moves ' + game.moves.join(' ') : '');
     const lines = [], pv = limit.multipv || 1, setup = [];
     if (pv !== (this.pv || 1)) { setup.push('setoption name MultiPV value ' + pv); this.pv = pv; }
+    let book = false;
     const last = await this.ask([...setup, pos, limit.nodes ? 'go nodes ' + limit.nodes : 'go movetime ' + limit.ms], 'bestmove', (limit.ms || 5000) + 20000, (l) => {
+      if (l === 'info string book move') book = true;
       const i = parseInfo(l);
       if (!i) return;
       lines[i.multipv - 1] = i;
       if (onInfo && i.multipv === 1) onInfo(i);
     });
-    return { best: last.split(/\s+/)[1], lines: lines.filter(Boolean) };
+    return { best: last.split(/\s+/)[1], lines: lines.filter(Boolean), book };
+  }
+  get hasBook() { return /^FIBird/i.test(this.name); }
+  // Включает или выключает дебютную книгу; чужие движки не трогает.
+  useBook(on) {
+    if (!this.hasBook || this.bookOn === on) return;
+    this.bookOn = on;
+    this.queue = this.queue.then(() => this.t.send('setoption name OwnBook value ' + on));
   }
   close() { this.dead = 'движок закрыт'; if (this.waiting) this.line(''); this.t.close(); }
 }
@@ -127,7 +136,7 @@ const withRating = (name) => { const r = ratingOf(name); return r ? `${name} ≈
 // Список доступных движков. open() каждый раз запускает отдельный экземпляр.
 const Engines = {
   list: [
-    { id: 'fibird', name: 'FIBird', files: ['fibird.js', 'fibird.wasm'] },
+    { id: 'fibird', name: 'FIBird', files: ['fibird.js', 'fibird.wasm'], book: 'fibird.bin' },
     { id: 'stockfish', name: 'Stockfish 19 Lite', files: ['stockfish.js', 'stockfish.wasm'] },
   ],
   get(id) { return this.list.find((e) => e.id === id) || this.list[0]; },
@@ -137,7 +146,16 @@ const Engines = {
     e.data ||= fetchFiles(...e.files).catch((err) => { e.data = null; throw err; });
     const { code, wasm } = await e.data;
     const uci = new Uci(new WorkerTransport(code, wasm));
-    try { return await uci.init(); } catch (err) { uci.close(); throw err; }
+    try {
+      await uci.init();
+      if (e.book) this.sendBook(e, uci);
+      return uci;
+    } catch (err) { uci.close(); throw err; }
+  },
+  // Книга догружается после запуска, чтобы не задерживать первую партию.
+  sendBook(e, uci) {
+    e.bookData ||= fetch(e.book).then((r) => { if (!r.ok) throw new Error('нет книги'); return r.arrayBuffer(); }).catch(() => null);
+    uci.bookReady = e.bookData.then((book) => { if (book && !uci.dead) uci.queue = uci.queue.then(() => uci.t.send({ book })); });
   },
   // Движки, которые лежат на компьютере рядом с локальным сервером.
   async connectLocal() {

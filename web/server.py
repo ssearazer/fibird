@@ -23,7 +23,7 @@ SITE, ENGINES = ROOT / "site", ROOT / "engines"
 TOKEN = secrets.token_urlsafe(24)
 MAX_UPLOAD = 1 << 30
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
-        ".wasm": "application/wasm", ".txt": "text/plain; charset=utf-8"}
+        ".wasm": "application/wasm", ".bin": "application/octet-stream", ".txt": "text/plain; charset=utf-8"}
 sessions = {}
 lock = threading.Lock()
 

@@ -615,6 +615,7 @@ void Worker::iterate(bool quiet) {
                 if (i == 0 && !line.empty() && depth > 1) {
                     result.best = line[0];
                     result.ponder = line.size() > 1 ? line[1] : Move{};
+                    if (id == 0 && !quiet) report(depth, 1, result.score, BOUND_LOWER, line);
                 }
                 break;
             }

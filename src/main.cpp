@@ -6,12 +6,13 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include "book.h"
 #include "movegen.h"
 #include "nnue.h"
 #include "search.h"
 
 #ifndef VERSION
-#define VERSION "2.1"
+#define VERSION "2.2"
 #endif
 
 namespace {
@@ -32,6 +33,18 @@ const char* const BENCH_FENS[] = {
     "8/8/1p1k4/p1p2p1p/P1P2P1P/1P1K4/8/8 w - - 0 1",
     "4r1k1/5ppp/p1p5/1p1n4/3P4/P1N2P2/1P4PP/2R3K1 w - - 1 27",
 };
+
+Book book;
+bool ownBook = true, bestBookMove = false;
+int bookDepth = 20;           // full moves from the start of the game
+std::string bookPath = "fibird.bin";
+
+// The book lies next to the executable; an absolute path or one relative to the current folder works too.
+std::string programFolder;
+void loadBook() {
+    if (book.load(bookPath) || book.load(programFolder + bookPath)) return;
+    if (bookPath != "fibird.bin") std::printf("info string cannot read book %s\n", bookPath.c_str());
+}
 
 int toInt(const std::string& s, int fallback) {
     char* end = nullptr;
@@ -117,6 +130,15 @@ void go(Engine& engine, Position& pos, std::istringstream& in) {
             l.searchMoves.push_back(m);
     }
     l.depth = std::max(l.depth, 1);
+    // The book answers only in timed games: analysis, fixed nodes and fixed depth always search.
+    const bool game = !l.infinite && !l.ponder && !l.nodes && l.depth >= MAX_PLY - 1 && l.searchMoves.empty() && engine.multiPv == 1 &&
+                      (l.movetime >= 0 || l.time[pos.side()] >= 0);
+    if (game && ownBook && pos.moveNumber() <= bookDepth)
+        if (const Move m = book.probe(pos, bestBookMove)) {
+            const std::string uci = pos.moveToUci(m);
+            std::printf("info depth 1 score cp %d nodes 0 time 0 pv %s\ninfo string book move\nbestmove %s\n", evaluate(pos), uci.c_str(), uci.c_str());
+            return;
+        }
     engine.start(pos, l);
 }
 
@@ -124,7 +146,8 @@ void setOption(Engine& engine, std::istringstream& in) {
     std::string token, name, value;
     in >> token;
     while (in >> token && token != "value") name += (name.empty() ? "" : " ") + token;
-    in >> value;
+    std::getline(in >> std::ws, value);
+    while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) value.pop_back();
     std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
     engine.wait();
     if (name == "hash") {
@@ -134,6 +157,10 @@ void setOption(Engine& engine, std::istringstream& in) {
     else if (name == "multipv") engine.multiPv = std::clamp(toInt(value, 1), 1, 256);
     else if (name == "move overhead") engine.moveOverhead = std::clamp(toInt(value, 30), 0, 5000);
     else if (name == "clear hash") engine.newGame();
+    else if (name == "ownbook") ownBook = value != "false";
+    else if (name == "best book move") bestBookMove = value == "true";
+    else if (name == "book depth") bookDepth = std::clamp(toInt(value, 20), 0, 100);
+    else if (name == "bookfile") { bookPath = value; loadBook(); }
 #ifdef TUNE
 #define X(id, value_, lo, hi) \
     else if (token = #id, std::transform(token.begin(), token.end(), token.begin(), [](unsigned char c) { return char(std::tolower(c)); }), name == token) { \
@@ -158,8 +185,13 @@ bool execute(Engine& engine, Position& pos, const std::string& line) {
             "option name MultiPV type spin default 1 min 1 max 256\n"
             "option name Move Overhead type spin default 30 min 0 max 5000\n"
             "option name Ponder type check default false\n"
-            "option name Clear Hash type button\nuciok\n",
-            DEFAULT_HASH_MB, MAX_HASH_MB, MAX_THREADS);
+            "option name OwnBook type check default true\n"
+            "option name BookFile type string default fibird.bin\n"
+            "option name Book Depth type spin default 20 min 0 max 100\n"
+            "option name Best Book Move type check default false\n"
+            "option name Clear Hash type button\n%suciok\n",
+            DEFAULT_HASH_MB, MAX_HASH_MB, MAX_THREADS,
+            book.size() ? ("info string opening book: " + std::to_string(book.size()) + " moves\n").c_str() : "");
     } else if (cmd == "isready") std::printf("readyok\n");
     else if (cmd == "ucinewgame") engine.newGame();
     else if (cmd == "position") { engine.wait(); setPosition(pos, in); }
@@ -200,6 +232,9 @@ int main(int argc, char** argv) {
         bench(engine, argc > 2 ? toInt(argv[2], 13) : 13);
         return 0;
     }
+    const std::string self = argc > 0 ? argv[0] : "";
+    if (const auto slash = self.find_last_of("/\\"); slash != std::string::npos) programFolder = self.substr(0, slash + 1);
+    loadBook();
     Position pos;
     std::string line;
     while (std::getline(std::cin, line) && execute(engine, pos, line)) {}

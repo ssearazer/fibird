@@ -42,6 +42,7 @@ public:
     U64 pieces(Color c) const { return byColor[c]; }
     U64 pieces(int pt) const { return byType[pt]; }
     U64 pieces(Color c, int pt) const { return byColor[c] & byType[pt]; }
+    int moveNumber() const { return fullmove; }
     int king(Color c) const { return lsb(pieces(c, KING)); }
     U64 checkers() const { return st.back().checkers; }
     U64 key() const { return st.back().key; }
