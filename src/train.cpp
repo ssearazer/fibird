@@ -17,6 +17,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 #include "movegen.h"
 #include "nnue.h"
 #include "sample.h"
@@ -107,80 +110,265 @@ void convert(std::istream& in, std::ostream& out) {
 }
 
 // Floating-point network. All parameters live in one array for the optimiser.
-constexpr int FEATURE = 0, FEATURE_BIAS = INPUTS * HIDDEN, OUTPUT = FEATURE_BIAS + HIDDEN,
-              OUTPUT_BIAS = OUTPUT + BUCKETS * 2 * HIDDEN, TOTAL = OUTPUT_BIAS + BUCKETS;
+constexpr int HALF = HIDDEN / 2;
+constexpr int FEATURE = 0, FEATURE_BIAS = INPUTS * HIDDEN, W1 = FEATURE_BIAS + HIDDEN, B1 = W1 + BUCKETS * L2 * L1,
+              W2 = B1 + BUCKETS * L2, B2 = W2 + BUCKETS * 2 * L2 * L3, W3 = B2 + BUCKETS * L3, B3 = W3 + BUCKETS * L3,
+              TOTAL = B3 + BUCKETS;
+
+template <class T>
+struct Aligned {
+    using value_type = T;
+    Aligned() = default;
+    template <class U> Aligned(const Aligned<U>&) {}
+    T* allocate(std::size_t n) {
+        const std::size_t page = 2 << 20, bytes = (n * sizeof(T) + page - 1) / page * page;
+        void* p = std::aligned_alloc(page, bytes);
+#ifdef MADV_HUGEPAGE
+        madvise(p, bytes, MADV_HUGEPAGE);
+#endif
+        return static_cast<T*>(p);
+    }
+    void deallocate(T* p, std::size_t) { std::free(p); }
+    bool operator==(const Aligned&) const { return true; }
+};
+using Floats = std::vector<float, Aligned<float>>;
 
 struct Gradient {
-    std::vector<float> g = std::vector<float>(TOTAL);
+    Floats g = Floats(TOTAL);
     double loss = 0;
 };
 
-void accumulate(const float* w, const Sample* s, const Sample* end, Gradient& out, bool train) {
-    alignas(64) float acc[2][HIDDEN], back[2][HIDDEN];
-    for (; s != end; s++) {
-        int features[2][32], king[2] = {0, 0};
-        Piece piece[32];
-        int square[32];
-        const int count = s->count;
-        U64 b = s->occupied;
-        for (int i = 0; i < count; i++) {
-            piece[i] = Piece(s->pieces[i / 2] >> (i % 2 * 4) & 15);
-            square[i] = popLsb(b);
-            if (typeOf(piece[i]) == KING) king[colorOf(piece[i])] = square[i];
-        }
-        for (int k = 0; k < 2; k++) {
-            const Color view = Color(s->side ^ k);
-            const int kv = kingView(view, king[view]);
-            std::memcpy(acc[k], w + FEATURE_BIAS, sizeof acc[k]);
-            for (int i = 0; i < count; i++) {
-                const int f = features[k][i] = featureIndex(view, kv, piece[i], square[i]) * HIDDEN;
-                for (int j = 0; j < HIDDEN; j++) acc[k][j] += w[FEATURE + f + j];
-            }
-        }
-        const int bucket = outputBucket(count);
-        const float* ow = w + OUTPUT + bucket * 2 * HIDDEN;
-        float y = w[OUTPUT_BIAS + bucket];
-        for (int k = 0; k < 2; k++)
-            for (int j = 0; j < HIDDEN; j++) {
-                const float c = std::min(std::max(acc[k][j], 0.0f), 1.0f);
-                y += c * c * ow[k * HIDDEN + j];
-            }
-        float target = 1 / (1 + std::exp(-float(s->score) / SCALE));
-        if (s->result >= 0) target = 0.7f * target + 0.15f * float(s->result);
-        const float pred = 1 / (1 + std::exp(-y));
-        const float err = pred - target;
-        out.loss += err * err;
-        if (!train) continue;
+float gameWeight = 0.3f;  // share of the game result in the target
 
-        const float d = 2 * err * pred * (1 - pred);
-        float* og = out.g.data() + OUTPUT + bucket * 2 * HIDDEN;
-        out.g[OUTPUT_BIAS + bucket] += d;
-        for (int k = 0; k < 2; k++) {
-            for (int j = 0; j < HIDDEN; j++) {
-                const float a = acc[k][j], c = std::min(std::max(a, 0.0f), 1.0f);
-                og[k * HIDDEN + j] += d * c * c;
-                back[k][j] = a > 0.0f && a < 1.0f ? 2 * d * c * ow[k * HIDDEN + j] : 0.0f;
-            }
-            float* bias = out.g.data() + FEATURE_BIAS;
-            for (int j = 0; j < HIDDEN; j++) bias[j] += back[k][j];
-            for (int i = 0; i < count; i++) {
-                float* fg = out.g.data() + FEATURE + features[k][i];
-                for (int j = 0; j < HIDDEN; j++) fg[j] += back[k][j];
-            }
-        }
+// Expected result for a training score, the win/draw/loss model used by the data's authors.
+float expectation(float score) {
+    auto sigmoid = [](float x) { return 1 / (1 + std::exp(-x)); };
+    return 0.5f * (1 + sigmoid((score - 289) / 380) - sigmoid((-score - 289) / 380));
+}
+
+// Feature weights are stored in blocks of neurons, [block][input][BLOCK], and samples are processed in small
+// groups one block at a time: a block's weights and gradients fit in the L2 cache, which is several times faster.
+constexpr int BLOCK = 64, GROUP = 512;
+constexpr int featureAt(int input, int neuron) { return FEATURE + (neuron / BLOCK * INPUTS + input) * BLOCK + neuron % BLOCK; }
+
+struct Scratch {
+    alignas(64) float acc[HIDDEN / BLOCK][GROUP][2][BLOCK], back[HIDDEN / BLOCK][GROUP][2][BLOCK];
+    alignas(64) float x[GROUP][L1], dx[GROUP][L1], c0[GROUP][L1], c1[GROUP][L1], m0[GROUP][L1], m1[GROUP][L1], dz[GROUP][L2];
+    int input[GROUP][2][32], count[GROUP];
+};
+
+// The sum of the rows of one block, kept in registers. GCC's own loop nest is several times slower here.
+using Lane = float __attribute__((vector_size(64)));
+constexpr int LANES = BLOCK / 16;
+inline Lane* lanes(float* p) { return reinterpret_cast<Lane*>(p); }
+inline const Lane* lanes(const float* p) { return reinterpret_cast<const Lane*>(p); }
+
+void sumRows(float* out, const float* bias, const float* base, const int* rows, int n) {
+    Lane a[LANES];
+#pragma GCC unroll 16
+    for (int l = 0; l < LANES; l++) a[l] = lanes(bias)[l];
+    for (int i = 0; i < n; i++) {
+        const Lane* f = lanes(base + rows[i]);
+        if (i + 4 < n) __builtin_prefetch(base + rows[i + 4]), __builtin_prefetch(base + rows[i + 4] + 64);
+#pragma GCC unroll 16
+        for (int l = 0; l < LANES; l++) a[l] += f[l];
+    }
+#pragma GCC unroll 16
+    for (int l = 0; l < LANES; l++) lanes(out)[l] = a[l];
+}
+
+void addRow(float* bias, float* base, const float* row, const int* rows, int n) {
+    Lane v[LANES];
+#pragma GCC unroll 16
+    for (int l = 0; l < LANES; l++) lanes(bias)[l] += v[l] = lanes(row)[l];
+    for (int i = 0; i < n; i++) {
+        Lane* f = lanes(base + rows[i]);
+        if (i + 4 < n) __builtin_prefetch(base + rows[i + 4], 1), __builtin_prefetch(base + rows[i + 4] + 64, 1);
+#pragma GCC unroll 16
+        for (int l = 0; l < LANES; l++) f[l] += v[l];
     }
 }
 
-void save(const std::vector<float>& w, const std::string& path) {
+void accumulate(const float* w, const Sample* s, const Sample* end, Gradient& out, bool train) {
+    static thread_local auto scratch = std::make_unique<Scratch>();
+    Scratch& t = *scratch;
+    alignas(64) float z[L2], h[2 * L2], y[L3], dy[L3], dh[2 * L2];
+    float* const g = out.g.data();
+    constexpr int BLOCKS = HIDDEN / BLOCK, HB = BLOCKS / 2;
+    for (; s != end;) {
+        const int n = int(std::min<std::ptrdiff_t>(GROUP, end - s));
+        for (int e = 0; e < n; e++) {
+            const Sample& q = s[e];
+            int king[2] = {0, 0}, square[32];
+            Piece piece[32];
+            U64 b = q.occupied;
+            for (int i = 0; i < q.count; i++) {
+                piece[i] = Piece(q.pieces[i / 2] >> (i % 2 * 4) & 15);
+                square[i] = popLsb(b);
+                if (typeOf(piece[i]) == KING) king[colorOf(piece[i])] = square[i];
+            }
+            t.count[e] = q.count;
+            for (int k = 0; k < 2; k++) {
+                const Color view = Color(q.side ^ k);
+                const int kv = kingView(view, king[view]);
+                for (int i = 0; i < q.count; i++) t.input[e][k][i] = featureIndex(view, kv, piece[i], square[i]) * BLOCK;
+            }
+        }
+        for (int b = 0; b < BLOCKS; b++) {
+            const float *base = w + FEATURE + b * INPUTS * BLOCK, *bias = w + FEATURE_BIAS + b * BLOCK;
+            for (int e = 0; e < n; e++)
+                for (int k = 0; k < 2; k++) {
+                    sumRows(t.acc[b][e][k], bias, base, t.input[e][k], t.count[e]);
+                }
+        }
+        for (int e = 0; e < n; e++) {
+            const Sample& q = s[e];
+            float *x = t.x[e], *c0 = t.c0[e], *c1 = t.c1[e], *m0 = t.m0[e], *m1 = t.m1[e], *dz = t.dz[e];
+            // c0, c1: the two clipped halves; m0, m1: where their gradient passes.
+            for (int k = 0; k < 2; k++)
+                for (int b = 0; b < HB; b++) {
+                    const float *p = t.acc[b][e][k], *r = t.acc[b + HB][e][k];
+                    const int at = (k * HB + b) * BLOCK;
+                    for (int j = 0; j < BLOCK; j++) {
+                        c0[at + j] = std::min(std::max(p[j], 0.0f), 1.0f);
+                        c1[at + j] = std::min(std::max(r[j], 0.0f), 1.0f);
+                        m0[at + j] = p[j] > 0 && p[j] < 1 ? 1.0f : 0.0f;
+                        m1[at + j] = r[j] > 0 && r[j] < 1 ? 1.0f : 0.0f;
+                        x[at + j] = c0[at + j] * c1[at + j];
+                    }
+                }
+            const int bucket = outputBucket(q.count);
+            const float *w1 = w + W1 + bucket * L2 * L1, *w2 = w + W2 + bucket * 2 * L2 * L3, *w3 = w + W3 + bucket * L3;
+            for (int i = 0; i < L2; i++) {
+                float sum = w[B1 + bucket * L2 + i];
+                const float* r = w1 + i * L1;
+                for (int j = 0; j < L1; j++) sum += r[j] * x[j];
+                z[i] = sum;
+                h[i] = std::min(std::max(sum, 0.0f), 1.0f);
+                h[L2 + i] = std::min(sum * sum, 1.0f);
+            }
+            for (int j = 0; j < L3; j++) y[j] = w[B2 + bucket * L3 + j];
+            for (int i = 0; i < 2 * L2; i++)
+                for (int j = 0; j < L3; j++) y[j] += h[i] * w2[i * L3 + j];
+            float value = w[B3 + bucket];
+            for (int j = 0; j < L3; j++) value += std::min(std::max(y[j], 0.0f), 1.0f) * w3[j];
+
+            float target = expectation(float(q.score));
+            if (q.result >= 0) target = (1 - gameWeight) * target + gameWeight * 0.5f * float(q.result);
+            const float pred = 1 / (1 + std::exp(-value)), err = pred - target;
+            out.loss += err * err;
+            if (!train) continue;
+
+            const float d = 2 * err * pred * (1 - pred);
+            g[B3 + bucket] += d;
+            for (int j = 0; j < L3; j++) {
+                g[W3 + bucket * L3 + j] += d * std::min(std::max(y[j], 0.0f), 1.0f);
+                dy[j] = y[j] > 0 && y[j] < 1 ? d * w3[j] : 0.0f;
+                g[B2 + bucket * L3 + j] += dy[j];
+            }
+            for (int i = 0; i < 2 * L2; i++) {
+                float sum = 0;
+                float* r = g + W2 + (bucket * 2 * L2 + i) * L3;
+                for (int j = 0; j < L3; j++) {
+                    r[j] += dy[j] * h[i];
+                    sum += dy[j] * w2[i * L3 + j];
+                }
+                dh[i] = sum;
+            }
+            for (int i = 0; i < L2; i++) {
+                dz[i] = (z[i] > 0 && z[i] < 1 ? dh[i] : 0.0f) + (z[i] > -1 && z[i] < 1 ? 2 * z[i] * dh[L2 + i] : 0.0f);
+                g[B1 + bucket * L2 + i] += dz[i];
+            }
+        }
+        if (!train) {
+            s += n;
+            continue;
+        }
+        // First dense layer backwards for all samples of a bucket together, a few vectors at a time.
+        for (int bucket = 0; bucket < BUCKETS; bucket++) {
+            int list[GROUP], size = 0;
+            for (int e = 0; e < n; e++)
+                if (outputBucket(t.count[e]) == bucket) list[size++] = e;
+            if (!size) continue;
+            const float* w1 = w + W1 + bucket * L2 * L1;
+            float* g1 = g + W1 + bucket * L2 * L1;
+            constexpr int T = 4;
+            for (int at = 0; at < L1; at += 16 * T) {
+                for (int i = 0; i < L2; i++) {
+                    Lane a[T];
+#pragma GCC unroll 4
+                    for (int l = 0; l < T; l++) a[l] = lanes(g1 + i * L1 + at)[l];
+                    for (int q = 0; q < size; q++) {
+                        const float v = t.dz[list[q]][i];
+#pragma GCC unroll 4
+                        for (int l = 0; l < T; l++) a[l] += lanes(t.x[list[q]] + at)[l] * v;
+                    }
+#pragma GCC unroll 4
+                    for (int l = 0; l < T; l++) lanes(g1 + i * L1 + at)[l] = a[l];
+                }
+                for (int q = 0; q < size; q++) {
+                    Lane a[T] = {};
+                    for (int i = 0; i < L2; i++) {
+                        const float v = t.dz[list[q]][i];
+#pragma GCC unroll 4
+                        for (int l = 0; l < T; l++) a[l] += lanes(w1 + i * L1 + at)[l] * v;
+                    }
+#pragma GCC unroll 4
+                    for (int l = 0; l < T; l++) lanes(t.dx[list[q]] + at)[l] = a[l];
+                }
+            }
+        }
+        for (int e = 0; e < n; e++) {
+            const float *dx = t.dx[e], *c0 = t.c0[e], *c1 = t.c1[e], *m0 = t.m0[e], *m1 = t.m1[e];
+            for (int k = 0; k < 2; k++)
+                for (int b = 0; b < HB; b++) {
+                    const int at = (k * HB + b) * BLOCK;
+                    float *p = t.back[b][e][k], *r = t.back[b + HB][e][k];
+                    for (int j = 0; j < BLOCK; j++) {
+                        p[j] = dx[at + j] * c1[at + j] * m0[at + j];
+                        r[j] = dx[at + j] * c0[at + j] * m1[at + j];
+                    }
+                }
+        }
+        for (int b = 0; b < BLOCKS; b++) {
+                float *base = g + FEATURE + b * INPUTS * BLOCK, *bias = g + FEATURE_BIAS + b * BLOCK;
+                for (int e = 0; e < n; e++)
+                    for (int k = 0; k < 2; k++) {
+                        addRow(bias, base, t.back[b][e][k], t.input[e][k], t.count[e]);
+                    }
+            }
+        s += n;
+    }
+}
+
+// The optimiser's exact state, to continue a run later.
+void saveFloat(const Floats& w, const std::string& path) {
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(w.data()), std::streamsize(w.size() * sizeof(float)));
+}
+bool readWeights(const std::string& path, Floats& w) {
+    std::ifstream in(path, std::ios::binary);
+    return bool(in.read(reinterpret_cast<char*>(w.data()), std::streamsize(w.size() * sizeof(float))));
+}
+
+float outputScale = 400;
+
+void save(const Floats& w, const std::string& path) {
     auto q = std::make_unique<Weights>();
-    std::memset(q.get(), 0, sizeof(Weights));
-    auto round = [](float v, int scale) { return std::int16_t(std::lround(v * float(scale))); };
-    for (int i = 0; i < INPUTS * HIDDEN; i++) q->feature[i / HIDDEN][i % HIDDEN] = round(w[std::size_t(FEATURE + i)], QA);
-    for (int i = 0; i < HIDDEN; i++) q->featureBias[i] = round(w[std::size_t(FEATURE_BIAS + i)], QA);
-    for (int i = 0; i < BUCKETS * 2 * HIDDEN; i++)
-        q->output[i / (2 * HIDDEN)][i % (2 * HIDDEN)] = round(w[std::size_t(OUTPUT + i)], QB);
-    for (int i = 0; i < BUCKETS; i++)
-        q->outputBias[i] = std::int32_t(std::lround(w[std::size_t(OUTPUT_BIAS + i)] * QA * QB));
+    std::memset(static_cast<void*>(q.get()), 0, sizeof(Weights));
+    for (int i = 0; i < INPUTS * HIDDEN; i++) q->feature[i / HIDDEN][i % HIDDEN] = std::int16_t(std::lround(w[std::size_t(featureAt(i / HIDDEN, i % HIDDEN))] * QA));
+    for (int i = 0; i < HIDDEN; i++) q->featureBias[i] = std::int16_t(std::lround(w[std::size_t(FEATURE_BIAS + i)] * QA));
+    for (int b = 0; b < BUCKETS; b++) {
+        for (int i = 0; i < L2; i++) {
+            for (int j = 0; j < L1; j++)
+                q->w1[b][j / 4][i][j % 4] = std::int8_t(std::lround(w[std::size_t(W1 + (b * L2 + i) * L1 + j)] * QW));
+            q->b1[b][i] = std::int32_t(std::lround(w[std::size_t(B1 + b * L2 + i)] * QX * QW));
+        }
+        std::memcpy(q->w2[b], &w[std::size_t(W2 + b * 2 * L2 * L3)], sizeof q->w2[b]);
+        std::memcpy(q->b2[b], &w[std::size_t(B2 + b * L3)], sizeof q->b2[b]);
+        std::memcpy(q->w3[b], &w[std::size_t(W3 + b * L3)], sizeof q->w3[b]);
+        q->b3[b] = w[std::size_t(B3 + b)];
+    }
+    q->scale = outputScale;
     std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(q.get()), sizeof(Weights));
 }
 
@@ -217,17 +405,6 @@ void shuffle(const std::string& prefix, int shards, const std::vector<std::strin
     }
 }
 
-bool readWeights(const std::string& path, std::vector<float>& w) {
-    auto q = std::make_unique<Weights>();
-    std::ifstream in(path, std::ios::binary);
-    if (!in.read(reinterpret_cast<char*>(q.get()), sizeof(Weights))) return false;
-    for (int i = 0; i < INPUTS * HIDDEN; i++) w[std::size_t(FEATURE + i)] = float(q->feature[i / HIDDEN][i % HIDDEN]) / QA;
-    for (int i = 0; i < HIDDEN; i++) w[std::size_t(FEATURE_BIAS + i)] = float(q->featureBias[i]) / QA;
-    for (int i = 0; i < BUCKETS * 2 * HIDDEN; i++) w[std::size_t(OUTPUT + i)] = float(q->output[i / (2 * HIDDEN)][i % (2 * HIDDEN)]) / QB;
-    for (int i = 0; i < BUCKETS; i++) w[std::size_t(OUTPUT_BIAS + i)] = float(q->outputBias[i]) / (QA * QB);
-    return true;
-}
-
 // `start` is "-" for a new network, otherwise a network to continue from.
 void fit(const std::string& path, const std::string& start0, double epochs, double topRate, const std::vector<std::string>& files) {
     std::size_t all = 0, shard = 0;
@@ -253,12 +430,18 @@ void fit(const std::string& path, const std::string& start0, double epochs, doub
     };
     prefetch();
 
-    std::vector<float> w(TOTAL), m(TOTAL), v(TOTAL);
-    std::normal_distribution<float> init(0, 1);
-    for (int i = 0; i < FEATURE_BIAS; i++) w[std::size_t(i)] = init(rng) * 0.03f;
-    for (int i = FEATURE_BIAS; i < OUTPUT; i++) w[std::size_t(i)] = 0.1f;
-    for (int i = OUTPUT; i < OUTPUT_BIAS; i++) w[std::size_t(i)] = init(rng) * 0.05f;
-
+    Floats w(TOTAL), m(TOTAL), v(TOTAL);
+    std::normal_distribution<float> normal(0, 1);
+    auto fill = [&](int from, int to, float mean, float dev) {
+        for (int i = from; i < to; i++) w[std::size_t(i)] = mean + dev * normal(rng);
+    };
+    fill(FEATURE, FEATURE_BIAS, 0, 0.05f);
+    fill(FEATURE_BIAS, W1, 0.25f, 0.02f);
+    fill(W1, B1, 0, 0.06f);
+    fill(B1, W2, 0.1f, 0.02f);
+    fill(W2, B2, 0, 0.18f);
+    fill(B2, W3, 0.1f, 0.02f);
+    fill(W3, B3, 0, 0.18f);
     if (start0 != "-" && !readWeights(start0, w)) {
         std::fprintf(stderr, "cannot read %s\n", start0.c_str());
         return;
@@ -289,22 +472,33 @@ void fit(const std::string& path, const std::string& start0, double epochs, doub
         const double progress = double(step) / double(steps);
         const float rate = float(topRate * std::min(1.0, double(step) / 200) * (0.005 + 0.995 * 0.5 * (1 + std::cos(progress * 3.14159265))));
         const float c1 = float(1 / (1 - std::pow(0.9, double(step)))), c2 = float(1 / (1 - std::pow(0.999, double(step))));
-        float* g0 = grads[0].g.data();
         for (int t = 1; t < threads; t++) {
-            float* g = grads[std::size_t(t)].g.data();
-            for (int i = 0; i < TOTAL; i++) { g0[i] += g[i]; g[i] = 0; }
             grads[0].loss += grads[std::size_t(t)].loss;
             grads[std::size_t(t)].loss = 0;
         }
-        float *pw = w.data(), *pm = m.data(), *pv = v.data();
-        for (int i = 0; i < TOTAL; i++) {
-            const float g = g0[i] * (1.0f / float(batch));
-            pm[i] = 0.9f * pm[i] + 0.1f * g;
-            pv[i] = 0.999f * pv[i] + 0.001f * g * g;
-            // Clipping keeps the quantised products inside 16 bits.
-            pw[i] = std::min(std::max(pw[i] - rate * pm[i] * c1 / (std::sqrt(pv[i] * c2) + 1e-8f), -1.98f), 1.98f);
-            g0[i] = 0;
-        }
+        std::vector<std::thread> pool;
+        for (int part = 0; part < threads; part++)
+            pool.emplace_back([&, part] {
+                const int from = int(long(TOTAL) * part / threads), to = int(long(TOTAL) * (part + 1) / threads);
+                float *g0 = grads[0].g.data(), *pw = w.data(), *pm = m.data(), *pv = v.data();
+                for (int t = 1; t < threads; t++) {
+                    float* g = grads[std::size_t(t)].g.data();
+                    for (int i = from; i < to; i++) { g0[i] += g[i]; g[i] = 0; }
+                }
+                auto update = [&](int begin, int end, float limit) {
+                    for (int i = begin; i < end; i++) {
+                        const float g = g0[i] * (1.0f / float(batch));
+                        pm[i] = 0.9f * pm[i] + 0.1f * g;
+                        pv[i] = 0.999f * pv[i] + 0.001f * g * g;
+                        // Clipping keeps the quantised weights inside their integer types.
+                        pw[i] = std::min(std::max(pw[i] - rate * pm[i] * c1 / (std::sqrt(pv[i] * c2) + 1e-8f), -limit), limit);
+                        g0[i] = 0;
+                    }
+                };
+                update(from, std::min(to, W2), 1.98f);
+                update(std::max(from, W2), to, 16.0f);
+            });
+        for (auto& t : pool) t.join();
         running += grads[0].loss;
         grads[0].loss = 0;
         if (step % 4000 == 0 || step == steps) {
@@ -316,6 +510,7 @@ void fit(const std::string& path, const std::string& start0, double epochs, doub
                          loss / double(holdout), std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
             running = 0;
             save(w, path);
+            saveFloat(w, path + ".float");
         }
     }
 }
@@ -335,7 +530,11 @@ int main(int argc, char** argv) {
             convert(in, out);
         }
     } else if (mode == "shuffle" && argc > 4) shuffle(argv[2], std::atoi(argv[3]), {argv + 4, argv + argc});
-    else if (mode == "fit" && argc > 6) fit(argv[2], argv[3], std::atof(argv[4]), std::atof(argv[5]), {argv + 6, argv + argc});
+    else if (mode == "fit" && argc > 6) {
+        if (const char* e = std::getenv("GAME")) gameWeight = float(std::atof(e));
+        if (const char* e = std::getenv("SCALE")) outputScale = float(std::atof(e));
+        fit(argv[2], argv[3], std::atof(argv[4]), std::atof(argv[5]), {argv + 6, argv + argc});
+    }
     else {
         std::fprintf(stderr, "usage: train convert | shuffle | fit (see the comment in train.cpp)\n");
         return 1;

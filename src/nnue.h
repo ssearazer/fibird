@@ -1,20 +1,29 @@
 #pragma once
 #include "position.h"
 
-// Evaluation network: 768 piece-square inputs seen from each side, with separate
-// weights for four king zones, one shared hidden
-// layer, squared clipped ReLU and an output that depends on the number of pieces.
+// Evaluation network.
+//   768 piece-square inputs seen from each side, with separate weights for four king zones
+//   -> 768 per side, clipped to [0, 1], halves multiplied pairwise -> 2 x 384
+//   -> 16, clipped and squared-clipped -> 32 -> 1; these layers depend on the number of pieces.
 // The board is mirrored so that the king of the viewing side is always on files a-d.
 namespace nnue {
 
-constexpr int KING_ZONES = 4, INPUTS = 768 * KING_ZONES, HIDDEN = 512, BUCKETS = 8;
-constexpr int QA = 255, QB = 64, SCALE = 400;
+constexpr int KING_ZONES = 4, INPUTS = 768 * KING_ZONES, HIDDEN = 768, BUCKETS = 8;
+constexpr int L1 = HIDDEN, L2 = 16, L3 = 32;  // L1: both sides after the pairwise product
+constexpr int QA = 255;      // feature weights and accumulators
+constexpr int QX = 127;      // the product of two clipped halves, (QA * QA) >> 9
+constexpr int QW = 64;       // weights of the first dense layer
 
 struct Weights {
     alignas(64) std::int16_t feature[INPUTS][HIDDEN];
     alignas(64) std::int16_t featureBias[HIDDEN];
-    alignas(64) std::int16_t output[BUCKETS][2 * HIDDEN];
-    alignas(64) std::int32_t outputBias[BUCKETS];
+    alignas(64) std::int8_t w1[BUCKETS][L1 / 4][L2][4];  // grouped by four inputs for byte dot products
+    alignas(64) std::int32_t b1[BUCKETS][L2];
+    alignas(64) float w2[BUCKETS][2 * L2][L3];
+    alignas(64) float b2[BUCKETS][L3];
+    alignas(64) float w3[BUCKETS][L3];
+    alignas(64) float b3[BUCKETS];
+    alignas(64) float scale;     // network output to centipawns
 };
 
 constexpr bool mirrored(int kingSquare) { return fileOf(kingSquare) >= 4; }
