@@ -30,12 +30,28 @@ asm(NET_SECTION ".balign 64\n.globl " NET_SYMBOL "\n" NET_SYMBOL ":\n.incbin \""
 extern "C" const nnue::Weights fibirdNetwork;
 #endif
 
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include <cstdlib>
+#include <sys/mman.h>
+// A copy in huge pages: the feature table is read at random and would otherwise miss the TLB.
+static const nnue::Weights& network = []() -> const nnue::Weights& {
+    constexpr std::size_t PAGE = 2 << 20, bytes = (sizeof(nnue::Weights) + PAGE - 1) / PAGE * PAGE;
+    void* p = std::aligned_alloc(PAGE, bytes);
+    if (!p) return fibirdNetwork;
+    madvise(p, bytes, MADV_HUGEPAGE);
+    std::memcpy(p, &fibirdNetwork, sizeof(nnue::Weights));
+    return *static_cast<const nnue::Weights*>(p);
+}();
+#else
+static const nnue::Weights& network = fibirdNetwork;
+#endif
+
 namespace nnue {
 
 void Evaluator::refresh(const Position& pos, Color view, int kv) {
     Cached& c = cache[view][kv];
     if (!c.used) {
-        std::memcpy(c.v, fibirdNetwork.featureBias, sizeof c.v);
+        std::memcpy(c.v, network.featureBias, sizeof c.v);
         std::memset(c.pieces, 0, sizeof c.pieces);
         c.used = true;
     }
@@ -43,11 +59,11 @@ void Evaluator::refresh(const Position& pos, Color view, int kv) {
         for (int pt = PAWN; pt <= KING; pt++) {
             const U64 now = pos.pieces(color, pt), before = c.pieces[color][pt];
             for (U64 b = now & ~before; b;) {
-                const std::int16_t* f = fibirdNetwork.feature[featureIndex(view, kv, makePiece(color, pt), popLsb(b))];
+                const std::int16_t* f = network.feature[featureIndex(view, kv, makePiece(color, pt), popLsb(b))];
                 for (int i = 0; i < HIDDEN; i++) c.v[i] = std::int16_t(c.v[i] + f[i]);
             }
             for (U64 b = before & ~now; b;) {
-                const std::int16_t* f = fibirdNetwork.feature[featureIndex(view, kv, makePiece(color, pt), popLsb(b))];
+                const std::int16_t* f = network.feature[featureIndex(view, kv, makePiece(color, pt), popLsb(b))];
                 for (int i = 0; i < HIDDEN; i++) c.v[i] = std::int16_t(c.v[i] - f[i]);
             }
             c.pieces[color][pt] = now;
@@ -75,8 +91,8 @@ void Evaluator::update(const Position& pos, Color view) {
         int adds = 0, subs = 0;
         for (int c = 0; c < s.changeCount; c++) {
             const Change& d = s.changes[c];
-            if (d.from != NO_SQ) sub[subs++] = fibirdNetwork.feature[featureIndex(view, kv, d.piece, d.from)];
-            if (d.to != NO_SQ) add[adds++] = fibirdNetwork.feature[featureIndex(view, kv, d.piece, d.to)];
+            if (d.from != NO_SQ) sub[subs++] = network.feature[featureIndex(view, kv, d.piece, d.from)];
+            if (d.to != NO_SQ) add[adds++] = network.feature[featureIndex(view, kv, d.piece, d.to)];
         }
         if (adds == 1 && subs == 1)
             for (int i = 0; i < HIDDEN; i++) out[i] = std::int16_t(in[i] + add[0][i] - sub[0][i]);
@@ -119,7 +135,7 @@ void activate(const std::int16_t* v, std::uint8_t* out) {
 
 // First dense layer: z += x * w. Many inputs are zero, so groups of four zeros are skipped.
 void dense(const std::uint8_t* x, const std::int8_t (*w)[L2][4], std::int32_t* z) {
-    std::uint16_t active[L1 / 4];
+    std::uint16_t active[L1 / 4 + 1];
     int n = 0;
 #if defined(__AVX2__)
     for (int i = 0; i < L1 / 4; i += 8) {
@@ -141,13 +157,19 @@ void dense(const std::uint8_t* x, const std::int8_t (*w)[L2][4], std::int32_t* z
         return g;
     };
 #if defined(__AVX2__)
+    // Two groups share one widening step. This cannot overflow because the network file keeps
+    // |w[0]| + |w[1]| and |w[2]| + |w[3]| of every group within 129 (see save() in train.cpp).
     __m256i lo = _mm256_load_si256(reinterpret_cast<const __m256i*>(z)), hi = _mm256_load_si256(reinterpret_cast<const __m256i*>(z + 8));
     const __m256i ones = _mm256_set1_epi16(1);
-    for (int k = 0; k < n; k++) {
-        const __m256i g = _mm256_set1_epi32(group(active[k]));
-        const __m256i* p = reinterpret_cast<const __m256i*>(w[active[k]]);
-        lo = _mm256_add_epi32(lo, _mm256_madd_epi16(_mm256_maddubs_epi16(g, _mm256_load_si256(p)), ones));
-        hi = _mm256_add_epi32(hi, _mm256_madd_epi16(_mm256_maddubs_epi16(g, _mm256_load_si256(p + 1)), ones));
+    if (n & 1) active[n++] = active[0], active[0] = std::uint16_t(L1 / 4);
+    for (int k = 0; k < n; k += 2) {
+        const __m256i g = _mm256_set1_epi32(active[k] == L1 / 4 ? 0 : group(active[k])), h = _mm256_set1_epi32(group(active[k + 1]));
+        const __m256i* p = reinterpret_cast<const __m256i*>(w[active[k] == L1 / 4 ? 0 : active[k]]);
+        const __m256i* q = reinterpret_cast<const __m256i*>(w[active[k + 1]]);
+        const __m256i a = _mm256_add_epi16(_mm256_maddubs_epi16(g, _mm256_load_si256(p)), _mm256_maddubs_epi16(h, _mm256_load_si256(q)));
+        const __m256i b = _mm256_add_epi16(_mm256_maddubs_epi16(g, _mm256_load_si256(p + 1)), _mm256_maddubs_epi16(h, _mm256_load_si256(q + 1)));
+        lo = _mm256_add_epi32(lo, _mm256_madd_epi16(a, ones));
+        hi = _mm256_add_epi32(hi, _mm256_madd_epi16(b, ones));
     }
     _mm256_store_si256(reinterpret_cast<__m256i*>(z), lo);
     _mm256_store_si256(reinterpret_cast<__m256i*>(z + 8), hi);
@@ -177,7 +199,7 @@ int Evaluator::evaluate(const Position& pos) {
     for (Color c : {WHITE, BLACK})
         if (!stack[top].ready[c]) update(pos, c);
 
-    const Weights& net = fibirdNetwork;
+    const Weights& net = network;
     const int b = outputBucket(popcount(pos.occupied()));
     alignas(64) std::uint8_t x[L1];
     activate(stack[top].v[pos.side()], x);

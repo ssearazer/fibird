@@ -361,6 +361,12 @@ void save(const Floats& w, const std::string& path) {
         for (int i = 0; i < L2; i++) {
             for (int j = 0; j < L1; j++)
                 q->w1[b][j / 4][i][j % 4] = std::int8_t(std::lround(w[std::size_t(W1 + (b * L2 + i) * L1 + j)] * QW));
+            // The engine adds two byte products before widening, which needs |a| + |b| <= 129 in every pair.
+            for (int j = 0; j < L1; j += 2) {
+                std::int8_t* pair = &q->w1[b][j / 4][i][j % 4];
+                const int size = std::abs(pair[0]) + std::abs(pair[1]);
+                if (size > 129) for (int k : {0, 1}) pair[k] = std::int8_t(pair[k] * 129 / size);
+            }
             q->b1[b][i] = std::int32_t(std::lround(w[std::size_t(B1 + b * L2 + i)] * QX * QW));
         }
         std::memcpy(q->w2[b], &w[std::size_t(W2 + b * 2 * L2 * L3)], sizeof q->w2[b]);
@@ -447,6 +453,33 @@ void fit(const std::string& path, const std::string& start0, double epochs, doub
         return;
     }
 
+    // A checkpoint next to the output file holds the whole state, so that an interrupted run goes on by itself.
+    struct State { long step = 0; std::size_t shard = 0, at = 0; } state;
+    const std::string checkpoint = path + ".ckpt";
+    std::size_t current = 0;  // index of the shard in use
+    auto saveState = [&](long step, std::size_t position) {
+        state = {step, current, position};
+        {
+            std::ofstream out(checkpoint + ".tmp", std::ios::binary);
+            out.write(reinterpret_cast<const char*>(&state), sizeof state);
+            for (const Floats* f : {&w, &m, &v}) out.write(reinterpret_cast<const char*>(f->data()), std::streamsize(f->size() * sizeof(float)));
+        }
+        std::rename((checkpoint + ".tmp").c_str(), checkpoint.c_str());
+    };
+    if (std::ifstream in(checkpoint, std::ios::binary); in.read(reinterpret_cast<char*>(&state), sizeof state)) {
+        for (Floats* f : {&w, &m, &v}) in.read(reinterpret_cast<char*>(f->data()), std::streamsize(f->size() * sizeof(float)));
+        std::fprintf(stderr, "resumed at step %ld\n", state.step);
+        if (state.shard) {
+            next.get();
+            shard = state.shard - 1;
+            prefetch();
+            data = std::vector<Sample>();
+            data = next.get();
+            current = state.shard;
+            prefetch();
+        }
+    }
+
     const int threads = int(std::max(1u, std::thread::hardware_concurrency()));
     std::vector<Gradient> grads(static_cast<std::size_t>(threads));
     auto parallel = [&](const Sample* first, std::size_t n, bool learn) {
@@ -460,12 +493,13 @@ void fit(const std::string& path, const std::string& start0, double epochs, doub
     };
     double running = 0;
     const auto start = std::chrono::steady_clock::now();
-    std::size_t at = 0;
-    for (long step = 1; step <= steps; step++, at += batch) {
+    std::size_t at = state.at;
+    for (long step = state.step + 1; step <= steps; step++, at += batch) {
         if (at + batch > data.size()) {
             at = 0;
             data = std::vector<Sample>();
             data = next.get();
+            current++;
             prefetch();
         }
         parallel(data.data() + at, batch, true);
@@ -501,6 +535,7 @@ void fit(const std::string& path, const std::string& start0, double epochs, doub
         for (auto& t : pool) t.join();
         running += grads[0].loss;
         grads[0].loss = 0;
+        if (step % 1000 == 0) saveState(step, at + batch);
         if (step % 4000 == 0 || step == steps) {
             const long n = step % 4000 ? step % 4000 : 4000;
             parallel(valid.data(), holdout, false);
