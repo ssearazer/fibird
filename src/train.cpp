@@ -140,6 +140,8 @@ struct Gradient {
 
 float gameWeight = 0.3f;  // share of the game result in the target
 
+float sparsity = 0;  // penalty on active inputs of the first dense layer: zeros are skipped by the engine
+
 // Expected result for a training score, the win/draw/loss model used by the data's authors.
 float expectation(float score) {
     auto sigmoid = [](float x) { return 1 / (1 + std::exp(-x)); };
@@ -314,7 +316,7 @@ void accumulate(const float* w, const Sample* s, const Sample* end, Gradient& ou
                         for (int l = 0; l < T; l++) a[l] += lanes(w1 + i * L1 + at)[l] * v;
                     }
 #pragma GCC unroll 4
-                    for (int l = 0; l < T; l++) lanes(t.dx[list[q]] + at)[l] = a[l];
+                    for (int l = 0; l < T; l++) lanes(t.dx[list[q]] + at)[l] = a[l] + sparsity;
                 }
             }
         }
@@ -567,6 +569,7 @@ int main(int argc, char** argv) {
     } else if (mode == "shuffle" && argc > 4) shuffle(argv[2], std::atoi(argv[3]), {argv + 4, argv + argc});
     else if (mode == "fit" && argc > 6) {
         if (const char* e = std::getenv("GAME")) gameWeight = float(std::atof(e));
+        if (const char* e = std::getenv("SPARSE")) sparsity = float(std::atof(e));
         if (const char* e = std::getenv("SCALE")) outputScale = float(std::atof(e));
         fit(argv[2], argv[3], std::atof(argv[4]), std::atof(argv[5]), {argv + 6, argv + argc});
     }
