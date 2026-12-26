@@ -1,12 +1,13 @@
 #pragma once
 #include "position.h"
 
-// Evaluation network: 768 piece-square inputs seen from each side, one shared hidden
+// Evaluation network: 768 piece-square inputs seen from each side, with separate
+// weights for four king zones, one shared hidden
 // layer, squared clipped ReLU and an output that depends on the number of pieces.
 // The board is mirrored so that the king of the viewing side is always on files a-d.
 namespace nnue {
 
-constexpr int INPUTS = 768, HIDDEN = 256, BUCKETS = 8;
+constexpr int KING_ZONES = 4, INPUTS = 768 * KING_ZONES, HIDDEN = 512, BUCKETS = 8;
 constexpr int QA = 255, QB = 64, SCALE = 400;
 
 struct Weights {
@@ -17,8 +18,14 @@ struct Weights {
 };
 
 constexpr bool mirrored(int kingSquare) { return fileOf(kingSquare) >= 4; }
-constexpr int featureIndex(Color view, bool mirror, Piece p, int s) {
-    return (colorOf(p) != view) * 384 + typeOf(p) * 64 + (relSquare(view, s) ^ (mirror ? 7 : 0));
+// King zone 0-3 with the mirror flag in bit 2: weights stay the same while this value does.
+constexpr int kingView(Color view, int king) {
+    const int s = relSquare(view, king), file = fileOf(s) < 4 ? fileOf(s) : 7 - fileOf(s);
+    const int zone = rankOf(s) == 0 ? file >= 2 : rankOf(s) == 1 ? 2 : 3;
+    return zone | mirrored(king) << 2;
+}
+constexpr int featureIndex(Color view, int kingView, Piece p, int s) {
+    return (kingView & 3) * 768 + (colorOf(p) != view) * 384 + typeOf(p) * 64 + (relSquare(view, s) ^ (kingView & 4 ? 7 : 0));
 }
 constexpr int outputBucket(int pieces) { return (pieces - 2) / 4; }
 
@@ -37,6 +44,15 @@ public:
 
 private:
     void update(const Position& pos, Color view);
+    void refresh(const Position& pos, Color view, int kv);
+
+    // Last accumulator built for each king view, so that a refresh only applies the difference.
+    struct Cached {
+        alignas(64) std::int16_t v[HIDDEN];
+        U64 pieces[2][6];
+        bool used = false;
+    };
+    Cached cache[2][8];
     Accumulator stack[MAX_PLY + 8];
     int top = 0;
 };

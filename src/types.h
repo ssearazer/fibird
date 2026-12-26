@@ -50,8 +50,15 @@ struct Move {
 };
 
 struct MoveList {
-    Move moves[256];
+    union { Move moves[256]; };  // left uninitialised on purpose: it is built at every node
     int size = 0;
+    MoveList() {}
+    MoveList(const MoveList& o) { *this = o; }
+    MoveList& operator=(const MoveList& o) {
+        size = o.size;
+        for (int i = 0; i < size; i++) moves[i] = o.moves[i];
+        return *this;
+    }
     void add(Move m) { moves[size++] = m; }
     Move* begin() { return moves; }
     Move* end() { return moves + size; }

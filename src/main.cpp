@@ -134,6 +134,13 @@ void setOption(Engine& engine, std::istringstream& in) {
     else if (name == "multipv") engine.multiPv = std::clamp(toInt(value, 1), 1, 256);
     else if (name == "move overhead") engine.moveOverhead = std::clamp(toInt(value, 30), 0, 5000);
     else if (name == "clear hash") engine.newGame();
+#ifdef TUNE
+#define X(id, value_, lo, hi) \
+    else if (token = #id, std::transform(token.begin(), token.end(), token.begin(), [](unsigned char c) { return char(std::tolower(c)); }), name == token) { \
+        engine.params.id = toInt(value, value_); engine.params.rebuild(); }
+    SEARCH_PARAMS(X)
+#undef X
+#endif
     else if (name != "ponder") std::printf("info string unknown option %s\n", name.c_str());
 }
 

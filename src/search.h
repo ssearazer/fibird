@@ -4,6 +4,7 @@
 #include <memory>
 #include <thread>
 #include <vector>
+#include "params.h"
 #include "position.h"
 #include "tt.h"
 
@@ -38,6 +39,7 @@ public:
     void setThreads(int n);
     bool setHash(int megabytes) { return tt.resize(std::size_t(megabytes)); }
 
+    SearchParams params;
     int multiPv = 1;
     int moveOverhead = 30;
 

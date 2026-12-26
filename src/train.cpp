@@ -1,6 +1,7 @@
 // Developer tool, not part of the engine: builds the evaluation network.
 //   train convert <in.jsonl | -> <out.bin>      Lichess evaluation database -> training samples
-//   train fit <out.nnue> <epochs> <in.bin>...   trains and quantises the network
+//   train shuffle <prefix> <shards> <in.bin>...                 mixes samples into shards
+//   train fit <out.nnue> <start.nnue | -> <epochs> <rate> <in.bin>...   trains and quantises
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -8,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <random>
@@ -17,32 +19,11 @@
 #include <vector>
 #include "movegen.h"
 #include "nnue.h"
+#include "sample.h"
 
 namespace {
 
 using namespace nnue;
-
-struct Sample {
-    U64 occupied;
-    std::uint8_t pieces[16];  // one nibble per piece, in the order of the occupied squares
-    std::int16_t score;       // centipawns for the side to move
-    std::uint8_t side, count;
-    std::uint32_t pad;
-};
-static_assert(sizeof(Sample) == 32);
-
-Sample pack(const Position& pos, int whiteScore) {
-    Sample s{};
-    s.occupied = pos.occupied();
-    for (U64 b = s.occupied; b;) {
-        const Piece p = pos.at(popLsb(b));
-        s.pieces[s.count / 2] |= std::uint8_t(p << (s.count % 2 * 4));
-        s.count++;
-    }
-    s.side = std::uint8_t(pos.side());
-    s.score = std::int16_t(std::clamp(pos.side() == WHITE ? whiteScore : -whiteScore, -3000, 3000));
-    return s;
-}
 
 // The database writes castling as "king takes own rook".
 Move parseMove(const Position& pos, std::string uci) {
@@ -149,9 +130,10 @@ void accumulate(const float* w, const Sample* s, const Sample* end, Gradient& ou
         }
         for (int k = 0; k < 2; k++) {
             const Color view = Color(s->side ^ k);
+            const int kv = kingView(view, king[view]);
             std::memcpy(acc[k], w + FEATURE_BIAS, sizeof acc[k]);
             for (int i = 0; i < count; i++) {
-                const int f = features[k][i] = featureIndex(view, mirrored(king[view]), piece[i], square[i]) * HIDDEN;
+                const int f = features[k][i] = featureIndex(view, kv, piece[i], square[i]) * HIDDEN;
                 for (int j = 0; j < HIDDEN; j++) acc[k][j] += w[FEATURE + f + j];
             }
         }
@@ -163,7 +145,9 @@ void accumulate(const float* w, const Sample* s, const Sample* end, Gradient& ou
                 const float c = std::min(std::max(acc[k][j], 0.0f), 1.0f);
                 y += c * c * ow[k * HIDDEN + j];
             }
-        const float target = 1 / (1 + std::exp(-float(s->score) / SCALE)), pred = 1 / (1 + std::exp(-y));
+        float target = 1 / (1 + std::exp(-float(s->score) / SCALE));
+        if (s->result >= 0) target = 0.7f * target + 0.15f * float(s->result);
+        const float pred = 1 / (1 + std::exp(-y));
         const float err = pred - target;
         out.loss += err * err;
         if (!train) continue;
@@ -200,26 +184,85 @@ void save(const std::vector<float>& w, const std::string& path) {
     std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(q.get()), sizeof(Weights));
 }
 
-void fit(const std::string& path, double epochs, const std::vector<std::string>& files) {
-    std::vector<Sample> data;
-    for (const std::string& name : files) {
-        std::ifstream in(name, std::ios::binary | std::ios::ate);
-        const std::size_t n = std::size_t(in.tellg()) / sizeof(Sample), old = data.size();
-        data.resize(old + n);
-        in.seekg(0);
-        in.read(reinterpret_cast<char*>(data.data() + old), std::streamsize(n * sizeof(Sample)));
-    }
-    std::mt19937_64 rng(1);
+std::size_t samplesIn(const std::string& name) {
+    std::ifstream in(name, std::ios::binary | std::ios::ate);
+    return in ? std::size_t(in.tellg()) / sizeof(Sample) : 0;
+}
+
+std::vector<Sample> load(const std::string& name, unsigned seed) {
+    std::vector<Sample> data(samplesIn(name));
+    std::ifstream(name, std::ios::binary).read(reinterpret_cast<char*>(data.data()), std::streamsize(data.size() * sizeof(Sample)));
+    std::mt19937_64 rng(seed);
     std::shuffle(data.begin(), data.end(), rng);
-    const std::size_t batch = 16384, holdout = std::min<std::size_t>(200000, data.size() / 10), train = data.size() - holdout;
-    const long steps = long(epochs * double(train) / double(batch));
-    std::fprintf(stderr, "%zu samples, %ld steps\n", data.size(), steps);
+    return data;
+}
+
+// Deals samples at random into shards that fit in memory one at a time.
+void shuffle(const std::string& prefix, int shards, const std::vector<std::string>& files) {
+    std::vector<std::ofstream> out;
+    for (int i = 0; i < shards; i++) out.emplace_back(prefix + std::to_string(i) + ".bin", std::ios::binary);
+    std::mt19937_64 rng(3);
+    std::vector<Sample> buffer(1 << 20);
+    std::vector<std::vector<Sample>> part(static_cast<std::size_t>(shards));
+    for (const std::string& name : files) {
+        std::ifstream in(name, std::ios::binary);
+        while (in.read(reinterpret_cast<char*>(buffer.data()), std::streamsize(buffer.size() * sizeof(Sample))) || in.gcount()) {
+            const std::size_t n = std::size_t(in.gcount()) / sizeof(Sample);
+            for (std::size_t i = 0; i < n; i++) part[rng() % part.size()].push_back(buffer[i]);
+            for (std::size_t s = 0; s < part.size(); s++) {
+                out[s].write(reinterpret_cast<const char*>(part[s].data()), std::streamsize(part[s].size() * sizeof(Sample)));
+                part[s].clear();
+            }
+        }
+    }
+}
+
+bool readWeights(const std::string& path, std::vector<float>& w) {
+    auto q = std::make_unique<Weights>();
+    std::ifstream in(path, std::ios::binary);
+    if (!in.read(reinterpret_cast<char*>(q.get()), sizeof(Weights))) return false;
+    for (int i = 0; i < INPUTS * HIDDEN; i++) w[std::size_t(FEATURE + i)] = float(q->feature[i / HIDDEN][i % HIDDEN]) / QA;
+    for (int i = 0; i < HIDDEN; i++) w[std::size_t(FEATURE_BIAS + i)] = float(q->featureBias[i]) / QA;
+    for (int i = 0; i < BUCKETS * 2 * HIDDEN; i++) w[std::size_t(OUTPUT + i)] = float(q->output[i / (2 * HIDDEN)][i % (2 * HIDDEN)]) / QB;
+    for (int i = 0; i < BUCKETS; i++) w[std::size_t(OUTPUT_BIAS + i)] = float(q->outputBias[i]) / (QA * QB);
+    return true;
+}
+
+// `start` is "-" for a new network, otherwise a network to continue from.
+void fit(const std::string& path, const std::string& start0, double epochs, double topRate, const std::vector<std::string>& files) {
+    std::size_t all = 0, shard = 0;
+    for (const std::string& f : files) all += samplesIn(f);
+    std::vector<Sample> data = load(files[0], 1), valid;
+    const std::size_t batch = 16384, holdout = std::min<std::size_t>(200000, data.size() / 10);
+    valid.assign(data.end() - std::ptrdiff_t(holdout), data.end());
+    if (files.size() > 1 || holdout < data.size()) data.resize(data.size() - holdout);
+    const long steps = long(epochs * double(all) / double(batch));
+    std::fprintf(stderr, "%zu samples, %ld steps\n", all, steps);
+    std::mt19937_64 rng(1);
+    std::future<std::vector<Sample>> next;
+    auto prefetch = [&] {
+        const std::size_t i = ++shard;
+        next = std::async(std::launch::async, [&files, i, holdout] {
+            // The held-out samples sit at the end of the first file's fixed first shuffle.
+            std::vector<Sample> d = load(files[i % files.size()], 1);
+            if (i % files.size() == 0) d.resize(d.size() - holdout);
+            std::mt19937_64 r(i + 100);
+            std::shuffle(d.begin(), d.end(), r);
+            return d;
+        });
+    };
+    prefetch();
 
     std::vector<float> w(TOTAL), m(TOTAL), v(TOTAL);
     std::normal_distribution<float> init(0, 1);
     for (int i = 0; i < FEATURE_BIAS; i++) w[std::size_t(i)] = init(rng) * 0.03f;
     for (int i = FEATURE_BIAS; i < OUTPUT; i++) w[std::size_t(i)] = 0.1f;
     for (int i = OUTPUT; i < OUTPUT_BIAS; i++) w[std::size_t(i)] = init(rng) * 0.05f;
+
+    if (start0 != "-" && !readWeights(start0, w)) {
+        std::fprintf(stderr, "cannot read %s\n", start0.c_str());
+        return;
+    }
 
     const int threads = int(std::max(1u, std::thread::hardware_concurrency()));
     std::vector<Gradient> grads(static_cast<std::size_t>(threads));
@@ -234,11 +277,17 @@ void fit(const std::string& path, double epochs, const std::vector<std::string>&
     };
     double running = 0;
     const auto start = std::chrono::steady_clock::now();
-    for (long step = 1, at = 0; step <= steps; step++, at += long(batch)) {
-        if (std::size_t(at) + batch > train) at = 0;
+    std::size_t at = 0;
+    for (long step = 1; step <= steps; step++, at += batch) {
+        if (at + batch > data.size()) {
+            at = 0;
+            data = std::vector<Sample>();
+            data = next.get();
+            prefetch();
+        }
         parallel(data.data() + at, batch, true);
         const double progress = double(step) / double(steps);
-        const float rate = float(1e-3 * std::min(1.0, double(step) / 200) * (0.005 + 0.995 * 0.5 * (1 + std::cos(progress * 3.14159265))));
+        const float rate = float(topRate * std::min(1.0, double(step) / 200) * (0.005 + 0.995 * 0.5 * (1 + std::cos(progress * 3.14159265))));
         const float c1 = float(1 / (1 - std::pow(0.9, double(step)))), c2 = float(1 / (1 - std::pow(0.999, double(step))));
         float* g0 = grads[0].g.data();
         for (int t = 1; t < threads; t++) {
@@ -258,9 +307,9 @@ void fit(const std::string& path, double epochs, const std::vector<std::string>&
         }
         running += grads[0].loss;
         grads[0].loss = 0;
-        if (step % 2000 == 0 || step == steps) {
-            const long n = step % 2000 ? step % 2000 : 2000;
-            parallel(data.data() + train, holdout, false);
+        if (step % 4000 == 0 || step == steps) {
+            const long n = step % 4000 ? step % 4000 : 4000;
+            parallel(valid.data(), holdout, false);
             double loss = 0;
             for (auto& g : grads) { loss += g.loss; g.loss = 0; }
             std::fprintf(stderr, "step %ld train %.6f validation %.6f, %.0f s\n", step, running / double(n) / double(batch),
@@ -285,10 +334,10 @@ int main(int argc, char** argv) {
             std::ifstream in(argv[2]);
             convert(in, out);
         }
-    } else if (mode == "fit" && argc > 4)
-        fit(argv[2], std::atof(argv[3]), {argv + 4, argv + argc});
+    } else if (mode == "shuffle" && argc > 4) shuffle(argv[2], std::atoi(argv[3]), {argv + 4, argv + argc});
+    else if (mode == "fit" && argc > 6) fit(argv[2], argv[3], std::atof(argv[4]), std::atof(argv[5]), {argv + 6, argv + argc});
     else {
-        std::fprintf(stderr, "usage: train convert <in.jsonl|-> <out.bin> | train fit <out.nnue> <epochs> <in.bin>...\n");
+        std::fprintf(stderr, "usage: train convert | shuffle | fit (see the comment in train.cpp)\n");
         return 1;
     }
 }

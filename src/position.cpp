@@ -24,6 +24,12 @@ int castleMask(int s) {
 }
 int CASTLE_MASK[64];
 
+// Cuckoo hash of the key change of every reversible piece move.
+U64 cuckooKey[8192];
+Move cuckooMove[8192];
+int hash1(U64 k) { return int(k & 0x1FFF); }
+int hash2(U64 k) { return int(k >> 16 & 0x1FFF); }
+
 }  // namespace
 
 void initZobrist() {
@@ -39,6 +45,22 @@ void initZobrist() {
     for (U64& k : Z.castling) k = next();
     Z.side = next();
     for (int s = 0; s < 64; s++) CASTLE_MASK[s] = castleMask(s);
+
+    for (Color c : {WHITE, BLACK})
+        for (int pt = KNIGHT; pt <= KING; pt++)
+            for (int a = 0; a < 64; a++)
+                for (int b = a + 1; b < 64; b++) {
+                    if (!(attacksOf(pt, a, 0) & bit(b))) continue;
+                    Move m(a, b, QUIET);
+                    const Piece pc = makePiece(c, pt);
+                    U64 k = Z.piece[pc][a] ^ Z.piece[pc][b] ^ Z.side;
+                    for (int i = hash1(k);;) {
+                        std::swap(cuckooKey[i], k);
+                        std::swap(cuckooMove[i], m);
+                        if (!m) break;
+                        i = i == hash1(k) ? hash2(k) : hash1(k);
+                    }
+                }
 }
 
 void Position::put(Piece p, int s) {
@@ -336,6 +358,25 @@ bool Position::isDraw(int ply) const {
         if (st[st.size() - 1 - i].key == s.key && (i < ply || ++seen == 2)) return true;
 
     return popcount(occupied()) <= 3 && !(byType[PAWN] | byType[ROOK] | byType[QUEEN]);
+}
+
+bool Position::upcomingRepetition(int ply) const {
+    const State& s = st.back();
+    const int limit = std::min({s.halfmoves, s.sinceNull, int(st.size()) - 1, ply - 1});
+    for (int i = 3; i <= limit; i += 2) {
+        const U64 k = s.key ^ stateBack(i).key;
+        int j = hash1(k);
+        if (cuckooKey[j] != k && cuckooKey[j = hash2(k)] != k) continue;
+        if (cuckooMove[j] && !(betweenBB[cuckooMove[j].from()][cuckooMove[j].to()] & occupied())) return true;
+    }
+    return false;
+}
+
+U64 Position::attacks(Color by) const {
+    U64 a = pawnAttacksBB(by, pieces(by, PAWN)) | kingAtt[king(by)];
+    for (int pt = KNIGHT; pt <= QUEEN; pt++)
+        for (U64 b = pieces(by, pt); b;) a |= attacksOf(pt, popLsb(b), occupied());
+    return a;
 }
 
 std::string Position::moveToUci(Move m) const {

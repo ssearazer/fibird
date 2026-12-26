@@ -59,6 +59,10 @@ public:
     // from the search root: one repetition inside the search tree is enough.
     bool isDraw(int ply) const;
 
+    // Can the side to move reach a position that already occurred inside the search tree?
+    bool upcomingRepetition(int ply) const;
+    U64 attacks(Color by) const;  // all squares attacked by one side
+
     std::string moveToUci(Move m) const;
     Move parseUci(const std::string& s) const;
 
