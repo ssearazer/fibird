@@ -54,6 +54,11 @@ class Engine:
         except (OSError, ValueError, subprocess.TimeoutExpired):
             self.process.kill()
             self.process.wait()
+        finally:
+            try:
+                self.process.stdin.close()
+            except OSError:
+                pass
 
 
 def check(path):

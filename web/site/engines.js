@@ -112,6 +112,18 @@ const fetchFiles = async (js, wasm) => {
   return { code: await a.text(), wasm: await b.arrayBuffer() };
 };
 
+// Примерный рейтинг (Elo по шкале CCRL Blitz, одно ядро). Первое совпадение по названию побеждает.
+const RATINGS = [
+  [/^FIBird 1/i, 3350], [/^FIBird/i, 3550],
+  [/stockfish.*(lite|wasm)/i, 3600], [/stockfish\D*19/i, 3793], [/stockfish\D*18/i, 3773], [/stockfish\D*17/i, 3775],
+  [/stockfish\D*16/i, 3762], [/stockfish\D*15/i, 3742], [/^stockfish/i, 3700],
+  [/torch/i, 3756], [/obsidian/i, 3749], [/caissa/i, 3751], [/viridithas/i, 3751], [/igel/i, 3748], [/clover/i, 3727],
+  [/berserk/i, 3725], [/dragon|komodo/i, 3714], [/rubichess/i, 3693], [/ethereal/i, 3685], [/koivisto/i, 3633], [/^rice/i, 3531],
+  [/stash\D*37/i, 3421], [/stash\D*30/i, 3153],
+];
+const ratingOf = (name) => (RATINGS.find(([re]) => re.test(name)) || [])[1] || null;
+const withRating = (name) => { const r = ratingOf(name); return r ? `${name} ≈${r}` : name; };
+
 // Список доступных движков. open() каждый раз запускает отдельный экземпляр.
 const Engines = {
   list: [

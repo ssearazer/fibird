@@ -25,7 +25,9 @@ if(WIN32)
   target_link_options(fibird PRIVATE -static -Wl,--stack,8388608)
 endif()
 
-# Developer tool: trains the evaluation network (src/fibird.nnue).
+# Developer tools: network training, self-play matches and parameter tuning.
 add_executable(train EXCLUDE_FROM_ALL src/train.cpp)
 target_compile_options(train PRIVATE -ffast-math)
 target_link_libraries(train PRIVATE core)
+add_executable(lab EXCLUDE_FROM_ALL src/lab.cpp)
+target_link_libraries(lab PRIVATE core)

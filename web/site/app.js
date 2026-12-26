@@ -5,6 +5,8 @@ const TIMES = [100, 250, 500, 1000, 2000, 5000, 10000];
 // Ослабленные уровни считают мало узлов и выбирают среди нескольких ходов с погрешностью noise.
 const LEVELS = [{ nodes: 150, multipv: 8, noise: 220 }, { nodes: 3000, multipv: 5, noise: 70 }, { nodes: 40000, multipv: 3, noise: 15 }, null];
 const OPENINGS = ['e4 e5 Nf3 Nc6 Bb5 a6', 'e4 c5 Nf3 d6 d4 cxd4', 'e4 e6 d4 d5 Nc3 Nf6', 'e4 c6 d4 d5 e5 Bf5', 'd4 d5 c4 e6 Nc3 Nf6', 'd4 Nf6 c4 g6 Nc3 Bg7', 'd4 Nf6 c4 e6 Nc3 Bb4', 'c4 e5 Nc3 Nf6 Nf3 Nc6', 'e4 e5 Nf3 Nc6 Bc4 Bc5', 'd4 d5 c4 c6 Nf3 Nf6', 'e4 d6 d4 Nf6 Nc3 g6', 'e4 d5 exd5 Qxd5 Nc3 Qa5', 'd4 f5 g3 Nf6 Bg2 e6', 'Nf3 d5 g3 Nf6 Bg2 c6', 'e4 e5 Nf3 Nf6 Nxe5 d6', 'e4 c5 Nc3 Nc6 g3 g6'];
+// Рейтинг уровней измерен матчами с FIBird против Stockfish с ограниченной силой.
+const LEVEL_ELO = [1050, 1650, 2800, null];
 const JUDGES = ['fibird', 'stockfish'];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -196,7 +198,7 @@ function refresh() {
   for (const [id, c] of [['top', flipped ? 'w' : 'b'], ['bottom', flipped ? 'b' : 'w']]) {
     const el = $(id);
     el.className = `who ${c}${!result && turn === c ? ' turn' : ''}`;
-    el.children[1].textContent = players[c]; el.children[2].textContent = info[c];
+    el.children[1].textContent = players[c] === 'Ты' ? 'Ты' : `${players[c]} ${ratingText(players[c])}`.trim(); el.children[2].textContent = info[c];
   }
   const first = fens[0].split(' '), shift = first[1] === 'b' ? 1 : 0, num = +first[5] || 1;
   let html = moves.length ? '' : '<p>Ходов пока нет</p>';
@@ -213,6 +215,13 @@ function refresh() {
   $('b-resign').disabled = mode !== 'play' || !!result || !moves.length;
   $('b-pgn').disabled = !moves.length;
   wakeJudges(); save();
+}
+// Рейтинг в подписи игрока: у ослабленного FIBird он свой, у незнакомого движка его нет.
+function ratingText(name) {
+  const id = $('p-engine').value, level = LEVEL_ELO[$('p-level').value];
+  if (mode === 'play' && level) return id === 'fibird' || /^native:fibird/.test(id) ? `≈${level}` : '';
+  const elo = ratingOf(name);
+  return elo ? `≈${elo}` : '';
 }
 const colorAt = (i) => (fens[i].split(' ')[1]);
 $('moves').onclick = (e) => { const n = e.target.dataset.n; if (n) go(+n); };
@@ -250,7 +259,7 @@ function options() {
   for (const id of ['p-engine', 'm-a', 'm-b']) {
     const old = $(id).value;
     $(id).innerHTML = '';
-    for (const e of Engines.list) $(id).add(new Option(e.name + (e.native ? ' (с компьютера)' : ''), e.id));
+    for (const e of Engines.list) $(id).add(new Option(withRating(e.name) + (e.native ? ', с компьютера' : ''), e.id));
     $(id).value = Engines.list.some((e) => e.id === old) ? old : id === 'm-b' ? 'stockfish' : 'fibird';
   }
 }
@@ -259,6 +268,7 @@ function labels() {
   $('p-timebox').hidden = $('p-level').value !== '3';
 }
 addEventListener('input', () => { labels(); save(); });
+$('p-level').addEventListener('change', () => refresh());
 
 /* ---------- я против движка ---------- */
 const problem = (msg) => { thinking = false; refresh(); $('status').className = 'bad'; $('status').textContent = msg; };
@@ -308,7 +318,16 @@ function drawScore() {
   el.innerHTML = '<span></span><b></b><span></span><small></small>';
   el.children[0].textContent = match.names[0]; el.children[2].textContent = match.names[1];
   el.children[1].textContent = `${a} : ${b}`;
-  el.children[3].textContent = `побед ${match.win[0]} и ${match.win[1]}, ничьих ${match.draw}`;
+  el.children[3].textContent = `побед ${match.win[0]} и ${match.win[1]}, ничьих ${match.draw}` + performance();
+}
+// Рейтинг по итогам матча: считается от известного соперника после 4 партий.
+function performance() {
+  const n = match.win[0] + match.win[1] + match.draw, elo = match.names.map(ratingOf);
+  if (n < 4) return '';
+  const part = Math.min(Math.max((match.win[0] + match.draw / 2) / n, .5 / n), 1 - .5 / n), diff = Math.round(-400 * Math.log10(1 / part - 1));
+  const known = elo[1] ? 1 : elo[0] ? 0 : -1, who = known === 1 ? 0 : 1;
+  if (known < 0) return `. Разница ≈${Math.abs(diff)} Elo`;
+  return `. По этому матчу ${match.names[who]} ≈${elo[known] + (who === 0 ? diff : -diff)}`;
 }
 async function runMatch(m) {
   try {

@@ -140,7 +140,7 @@ void spsa(U64 nodes, int pairs, unsigned seed, const std::string& names, const S
     std::vector<double> theta, step;
     for (const Param* p : ps) {
         theta.push_back(base.*p->field);
-        step.push_back(double(p->hi - p->lo) / 14);
+        step.push_back(double(p->hi - p->lo) / 18);
     }
     std::atomic<int> next{0};
     std::mutex m;
@@ -168,7 +168,7 @@ void spsa(U64 nodes, int pairs, unsigned seed, const std::string& names, const S
             const double result = pair(p, x[0], x[1], l, rng) - 1;
             std::lock_guard lock(m);
             for (std::size_t i = 0; i < ps.size(); i++)
-                theta[i] = std::clamp(theta[i] + 0.012 * a / c * step[i] * result * sign[i] * 4, double(ps[i]->lo), double(ps[i]->hi));
+                theta[i] = std::clamp(theta[i] + 0.006 * a / c * step[i] * result * sign[i] * 4, double(ps[i]->lo), double(ps[i]->hi));
             if ((k + 1) % 500 == 0 || k + 1 == pairs) {
                 std::printf("%d ", k + 1);
                 for (std::size_t i = 0; i < ps.size(); i++) std::printf("%s%s=%d", i ? "," : "", ps[i]->name, int(std::lround(theta[i])));
