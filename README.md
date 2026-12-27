@@ -56,5 +56,3 @@ The opening book is built from the [Lichess Elite Database](https://database.nik
 ## Licence
 
 GPL-3.0, see [LICENSE](LICENSE). The website in `web/site` includes [Stockfish.js](https://github.com/nmrugg/stockfish.js) (GPL-3.0) and [chess.js](https://github.com/jhlywa/chess.js) (BSD-2-Clause). Book keys follow the Polyglot format.
-
-FIBird was written with Claude, an AI model by Anthropic.
