@@ -1,6 +1,7 @@
 // Developer tool, not part of the engine: builds the opening book.
 //   bookmaker pack <out.games>                       PGN on stdin -> compact games
 //   bookmaker tree <games> <min games> <out.epd>     popular positions to be analysed
+//   bookmaker reach <games> <min games> <evals> <out.epd>   positions the book can lead to
 //   bookmaker book <games> <min games> <evals> <out.bin>
 // <evals> has a line "key score" per position of the tree, the score in centipawns for the side to move.
 #include <algorithm>
@@ -149,14 +150,12 @@ Tree grow(const std::vector<Game>& games, unsigned least, const std::function<vo
     return t;
 }
 
-void makeBook(const Tree& source, unsigned least, const std::string& evals, const std::string& path) {
-    Tree t = source;
+// Reads the analysis and backs the scores up the tree: the mean of the position's own score and its best continuation.
+void backUp(Tree& t, unsigned least, const std::string& evals) {
     std::ifstream in(evals);
     U64 key;
     for (float s; in >> key >> s;)
         if (auto n = t.nodes.find(key); n != t.nodes.end()) n->second.score = s;
-
-    // Scores are backed up the tree: the mean of the position's own analysis and its best analysed continuation.
     std::function<float(U64, int)> value = [&](U64 k, int depth) -> float {
         const auto it = t.nodes.find(k);
         if (it == t.nodes.end() || it->second.games < least || std::isnan(it->second.score)) return NAN;
@@ -173,27 +172,72 @@ void makeBook(const Tree& source, unsigned least, const std::string& evals, cons
         if (!std::isnan(best)) n.value = (n.score + best) / 2;
         return n.value;
     };
+    value(Book::key(Position()), 0);
+    for (auto& [k, n] : t.nodes) value(k, 0);
+}
+
+// Moves worth playing: within `margin` centipawns of the best score of the position.
+std::vector<std::pair<const Edge*, float>> candidates(const Tree& t, U64 key, unsigned least, float margin, float& best) {
+    std::vector<std::pair<const Edge*, float>> list;
+    const auto n = t.nodes.find(key);
+    const auto edges = t.edges.find(key);
+    if (n == t.nodes.end() || edges == t.edges.end() || n->second.games < least || std::isnan(n->second.score)) return list;
+    // Moves are compared with each other; the position's own score only rules out nodes where the book misses the best move.
+    best = -1e9f;
+    for (const Edge& e : edges->second)
+        if (const auto c = t.nodes.find(e.to); c != t.nodes.end() && c->second.done && !std::isnan(c->second.value)) {
+            best = std::max(best, -c->second.value);
+            list.emplace_back(&e, -c->second.value);
+        }
+    std::erase_if(list, [&](auto& c) { return best - c.second > margin; });
+    if (margin < 1e5f && n->second.score - best > 30) list.clear();
+    return list;
+}
+
+// Positions the engine can meet when it follows the book as either side and the opponent plays anything popular.
+void reach(Tree t, unsigned least, const std::string& evals, const std::string& path) {
+    backUp(t, least, evals);
+    std::ofstream out(path);
+    std::unordered_map<U64, int> seen;
+    std::function<void(Position&, U64, Color)> walk = [&](Position& pos, U64 key, Color us) {
+        int& mark = seen[key];
+        if (mark & (1 << us)) return;
+        if (!mark) out << key << ' ' << pos.fen() << '\n';
+        mark |= 1 << us;
+        float best = 0;
+        for (auto& [e, v] : candidates(t, key, least, pos.side() == us ? 25.0f : 1e6f, best)) {
+            const Move m(e->move);
+            pos.make(m);
+            walk(pos, e->to, us);
+            pos.unmake(m);
+        }
+    };
+    for (Color us : {WHITE, BLACK}) {
+        Position pos;
+        walk(pos, Book::key(pos), us);
+    }
+    std::printf("%zu positions\n", seen.size());
+}
+
+void makeBook(const Tree& source, unsigned least, const std::string& evals, const std::string& path) {
+    Tree t = source;
+    backUp(t, least, evals);
 
     struct Out { U64 key; std::uint16_t move, weight; };
     std::vector<Out> out;
     std::size_t positions = 0;
-    Position start;
-    value(Book::key(start), 0);
     for (auto& [k, n] : t.nodes) {
-        if (n.games < least || std::isnan(value(k, 0))) continue;
         struct Choice { const Edge* e; float loss; double weight; };
         std::vector<Choice> choices;
-        float best = n.score;
-        for (const Edge& e : t.edges[k])
-            if (const float v = -value(e.to, 0); !std::isnan(v)) best = std::max(best, v), choices.push_back({&e, v, 0});
-        // Lost positions are left to the search.
-        if (choices.empty() || best < -130) continue;
+        float best = 0;
+        for (auto& [e, v] : candidates(t, k, least, 12, best)) choices.push_back({e, best - v, 0});
+        // Bad positions are left to the search.
+        if (choices.empty() || best < -75) continue;
         double top = 0;
         for (Choice& c : choices) {
-            c.loss = best - c.loss;
             const double points = (c.e->points + 20.0) / (2.0 * c.e->games + 40);
-            if (c.loss <= 22 && c.e->games * 50 >= n.games && points > 0.40)
-                c.weight = std::pow(double(c.e->games), 0.75) * std::exp(-c.loss / 9.0) * std::pow(points * 2, 2);
+            if (c.e->games * 50 >= n.games && points > 0.40)
+                c.weight = std::pow(double(c.e->games), 0.75) * std::exp(-c.loss / 5.0) * std::pow(points * 2, 2);
             top = std::max(top, c.weight);
         }
         if (top <= 0) continue;
@@ -232,6 +276,9 @@ int main(int argc, char** argv) {
         std::size_t n = 0;
         grow(read(argv[2]), least, [&](const Position& p, U64 k) { out << k << ' ' << p.fen() << '\n'; n++; });
         std::printf("%zu positions\n", n);
+    } else if (mode == "reach" && argc == 6) {
+        const unsigned least = unsigned(std::atoi(argv[3]));
+        reach(grow(read(argv[2]), least, [](const Position&, U64) {}), least, argv[4], argv[5]);
     } else if (mode == "book" && argc == 6) {
         const unsigned least = unsigned(std::atoi(argv[3]));
         makeBook(grow(read(argv[2]), least, [](const Position&, U64) {}), least, argv[4], argv[5]);
