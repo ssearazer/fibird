@@ -47,7 +47,7 @@ Endgame tablebases and Chess960 are not supported.
 
     cmake -B build -DARCH=native && cmake --build build -j
 
-`ARCH` is passed to `-march` (`native`, `x86-64-v3`, `x86-64-v2`). `web/build.sh` makes the browser version with Emscripten.
+`ARCH` is passed to `-march` (`native`, `x86-64-v3`, `x86-64-v2`).
 
 ## How it works
 
@@ -62,4 +62,4 @@ The opening book is built from the [Lichess Elite Database](https://database.nik
 
 ## Licence
 
-GPL-3.0, see [LICENSE](LICENSE). The website in `web/site` includes [Stockfish.js](https://github.com/nmrugg/stockfish.js) (GPL-3.0) and [chess.js](https://github.com/jhlywa/chess.js) (BSD-2-Clause) and the [Geologica](https://fonts.google.com/specimen/Geologica) font (SIL OFL 1.1). Book keys follow the Polyglot format.
+GPL-3.0, see [LICENSE](LICENSE). Book keys follow the Polyglot format.
