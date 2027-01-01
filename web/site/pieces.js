@@ -1,4 +1,4 @@
-// Набор фигур FIBird: контур и внутренние линии, поле 45×45.
+// Набор фигур Crowply: контур и внутренние линии, поле 45×45.
 const PIECES = {
   p: ['M22.5 8a5.6 5.6 0 0 0-4.2 9.3c-3 1.6-4.6 4-4.6 6.7h4.6c-.4 4.4-2.2 7.4-6.3 9.8V38h21v-4.2c-4.100-2.400-5.900-5.400-6.300-9.800h4.600c0-2.700-1.600-5.100-4.600-6.700A5.600 5.600 0 0 0 22.500 8z', 'M13 33.800h19'],
   r: ['M11 8h5v3.500h4V8h5v3.500h4V8h5v8.500l-3.500 3 1 11.500 3.500 3V38H10v-4l3.500-3 1-11.500-3.500-3z', 'M14.500 19.500h16M13.500 31h18'],
@@ -9,6 +9,6 @@ const PIECES = {
 };
 const pieceSvg = (type, white) => {
   const [body, lines] = PIECES[type];
-  const fill = white ? '#ffffff' : '#14181d', line = white ? '#14181d' : '#dcecf5';
-  return `<svg viewBox="0 0 45 45" aria-hidden="true"><path d="${body}" fill="${fill}" stroke="${white ? '#14181d' : '#14181d'}" stroke-width="1.6" stroke-linejoin="round"/><path d="${lines}" fill="none" stroke="${line}" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+  const fill = white ? '#ffffff' : '#0b0b0b', line = white ? '#0b0b0b' : '#ffffff';
+  return `<svg viewBox="0 0 45 45" aria-hidden="true"><path d="${body}" fill="${fill}" stroke="#0b0b0b" stroke-width="1.6" stroke-linejoin="round"/><path d="${lines}" fill="none" stroke="${line}" stroke-width="1.5" stroke-linecap="round"/></svg>`;
 };

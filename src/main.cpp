@@ -12,7 +12,7 @@
 #include "search.h"
 
 #ifndef VERSION
-#define VERSION "3.0"
+#define VERSION "3.0.1"
 #endif
 
 namespace {
@@ -37,13 +37,13 @@ const char* const BENCH_FENS[] = {
 Book book;
 bool ownBook = true, bestBookMove = false;
 int bookDepth = 20;           // full moves from the start of the game
-std::string bookPath = "fibird.bin";
+std::string bookPath = "crowply.bin";
 
 // The book lies next to the executable; an absolute path or one relative to the current folder works too.
 std::string programFolder;
 void loadBook() {
     if (book.load(bookPath) || book.load(programFolder + bookPath)) return;
-    if (bookPath != "fibird.bin") std::printf("info string cannot read book %s\n", bookPath.c_str());
+    if (bookPath != "crowply.bin") std::printf("info string cannot read book %s\n", bookPath.c_str());
 }
 
 int toInt(const std::string& s, int fallback) {
@@ -179,14 +179,14 @@ bool execute(Engine& engine, Position& pos, const std::string& line) {
     in >> cmd;
     if (cmd == "uci") {
         std::printf(
-            "id name FIBird " VERSION "\nid author FIBird\n"
+            "id name Crowply " VERSION "\nid author Crowply\n"
             "option name Hash type spin default %d min 1 max %d\n"
             "option name Threads type spin default 1 min 1 max %d\n"
             "option name MultiPV type spin default 1 min 1 max 256\n"
             "option name Move Overhead type spin default 30 min 0 max 5000\n"
             "option name Ponder type check default false\n"
             "option name OwnBook type check default true\n"
-            "option name BookFile type string default fibird.bin\n"
+            "option name BookFile type string default crowply.bin\n"
             "option name Book Depth type spin default 20 min 0 max 100\n"
             "option name Best Book Move type check default false\n"
             "option name Clear Hash type button\n%suciok\n",

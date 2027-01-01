@@ -5,14 +5,14 @@ const TIMES = [100, 250, 500, 1000, 2000, 5000, 10000];
 // Ослабленные уровни считают мало узлов и выбирают среди нескольких ходов с погрешностью noise.
 const LEVELS = [{ nodes: 150, multipv: 8, noise: 220 }, { nodes: 3000, multipv: 5, noise: 70 }, { nodes: 40000, multipv: 3, noise: 15 }, null];
 const OPENINGS = ['e4 e5 Nf3 Nc6 Bb5 a6', 'e4 c5 Nf3 d6 d4 cxd4', 'e4 e6 d4 d5 Nc3 Nf6', 'e4 c6 d4 d5 e5 Bf5', 'd4 d5 c4 e6 Nc3 Nf6', 'd4 Nf6 c4 g6 Nc3 Bg7', 'd4 Nf6 c4 e6 Nc3 Bb4', 'c4 e5 Nc3 Nf6 Nf3 Nc6', 'e4 e5 Nf3 Nc6 Bc4 Bc5', 'd4 d5 c4 c6 Nf3 Nf6', 'e4 d6 d4 Nf6 Nc3 g6', 'e4 d5 exd5 Qxd5 Nc3 Qa5', 'd4 f5 g3 Nf6 Bg2 e6', 'Nf3 d5 g3 Nf6 Bg2 c6', 'e4 e5 Nf3 Nf6 Nxe5 d6', 'e4 c5 Nc3 Nc6 g3 g6'];
-// Рейтинг уровней измерен матчами с FIBird против Stockfish с ограниченной силой.
+// Рейтинг уровней измерен матчами с Crowply против Stockfish с ограниченной силой.
 const LEVEL_ELO = [1150, 1650, 2800, null];
-const JUDGES = ['fibird', 'stockfish'];
+const JUDGES = ['crowply', 'stockfish'];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let local = false, mode = 'play', flipped = false, view = 0, picked = null, result = '', reason = '';
 let start = null, moves = [], fens = [START], chess = new Chess(), evals = [{}];
-let players = { w: 'Ты', b: 'FIBird' }, info = { w: '', b: '' }, human = 'w', thinking = false;
+let players = { w: 'Ты', b: 'Crowply' }, info = { w: '', b: '' }, human = 'w', thinking = false;
 let round = 0;                 // растёт с каждой партией: устаревшие ответы движков отбрасываются
 let opponent = null, match = null;
 
@@ -139,7 +139,7 @@ function drawEvals() {
     if (!v) continue;
     const label = v.end === 'мат' ? (v.mate > 0 ? '1–0' : '0–1') : text(v);
     $('bar-' + j).firstElementChild.style.height = share(v) * 100 + '%';
-    $('bar-' + j).setAttribute('aria-label', `Оценка ${j === 'fibird' ? 'FIBird' : 'Stockfish'}: ${label}`);
+    $('bar-' + j).setAttribute('aria-label', `Оценка ${j === 'crowply' ? 'Crowply' : 'Stockfish'}: ${label}`);
     box.children[0].textContent = label;
     box.children[2].textContent = v.end || `глубина ${v.depth}, ход ${firstSan(fens[view], v.pv[0])}`;
   }
@@ -150,7 +150,7 @@ function drawChart() {
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
   const line = (j) => evals.map((e, i) => e[j] && `${(i / n * (w - 8) + 4).toFixed(1)},${(h - 5 - share(e[j]) * (h - 10)).toFixed(1)}`).filter(Boolean).join(' ');
   const x = view / n * (w - 8) + 4;
-  svg.innerHTML = `<path d="M0 ${h / 2}H${w}" stroke="var(--rule)"/><path d="M${x} 0V${h}" stroke="var(--soft)" stroke-dasharray="3 3"/><polyline points="${line('stockfish')}" fill="none" stroke="var(--hot)" stroke-width="2.5" stroke-linejoin="round"/><polyline points="${line('fibird')}" fill="none" stroke="var(--ink)" stroke-width="2.5" stroke-linejoin="round"/>`;
+  svg.innerHTML = `<path d="M0 ${h / 2}H${w}" stroke="var(--bd)"/><path d="M${x} 0V${h}" stroke="var(--mut)" stroke-dasharray="3 3"/><polyline points="${line('stockfish')}" fill="none" stroke="var(--sf)" stroke-width="2.5" stroke-linejoin="round"/><polyline points="${line('crowply')}" fill="none" stroke="var(--fg)" stroke-width="2.5" stroke-linejoin="round"/>`;
 }
 $('chart').onclick = (e) => { const r = $('chart').getBoundingClientRect(), n = Math.max(fens.length - 1, 20); go(Math.round((e.clientX - r.left - 4) / (r.width - 8) * n)); };
 
@@ -217,10 +217,10 @@ function refresh() {
   $('b-pgn').disabled = !moves.length;
   wakeJudges(); save();
 }
-// Рейтинг в подписи игрока: у ослабленного FIBird он свой, у незнакомого движка его нет.
+// Рейтинг в подписи игрока: у ослабленного Crowply он свой, у незнакомого движка его нет.
 function ratingText(name) {
   const id = $('p-engine').value, level = LEVEL_ELO[$('p-level').value];
-  if (mode === 'play' && level) return id === 'fibird' || /^native:fibird/.test(id) ? `≈${level}` : '';
+  if (mode === 'play' && level) return id === 'crowply' || /^native:crowply/.test(id) ? `≈${level}` : '';
   const elo = ratingOf(name);
   return elo ? `≈${elo}` : '';
 }
@@ -242,7 +242,7 @@ $('b-undo').onclick = () => {
   result = reason = ''; view = n; picked = null; refresh();
 };
 function pgn() {
-  const tags = { Event: mode === 'match' ? 'Матч движков' : 'Партия с движком', Site: 'FIBird', Date: new Date().toLocaleDateString('sv').replaceAll('-', '.'), White: players.w, Black: players.b, Result: result || '*' };
+  const tags = { Event: mode === 'match' ? 'Матч движков' : 'Партия с движком', Site: 'Crowply', Date: new Date().toLocaleDateString('sv').replaceAll('-', '.'), White: players.w, Black: players.b, Result: result || '*' };
   if (start) { tags.SetUp = '1'; tags.FEN = start; }
   const shift = colorAt(0) === 'b' ? 1 : 0, num = +fens[0].split(' ')[5] || 1;
   const body = moves.map((m, i) => { const k = i + shift; return (k % 2 === 0 ? `${num + (k >> 1)}. ` : i === 0 ? `${num}... ` : '') + m.san; }).join(' ');
@@ -261,7 +261,7 @@ function options() {
     const old = $(id).value;
     $(id).innerHTML = '';
     for (const e of Engines.list) $(id).add(new Option(withRating(e.name) + (e.native ? ', с компьютера' : ''), e.id));
-    $(id).value = Engines.list.some((e) => e.id === old) ? old : id === 'm-b' ? 'stockfish' : 'fibird';
+    $(id).value = Engines.list.some((e) => e.id === old) ? old : id === 'm-b' ? 'stockfish' : 'crowply';
   }
 }
 function labels() {
@@ -321,10 +321,10 @@ function drawScore() {
   el.innerHTML = '<span></span><b></b><span></span><small></small>';
   el.children[0].textContent = match.names[0]; el.children[2].textContent = match.names[1];
   el.children[1].textContent = `${a} : ${b}`;
-  el.children[3].textContent = `побед ${match.win[0]} и ${match.win[1]}, ничьих ${match.draw}` + performance();
+  el.children[3].textContent = `побед ${match.win[0]} и ${match.win[1]}, ничьих ${match.draw}` + matchRating();
 }
 // Рейтинг по итогам матча: считается от известного соперника после 4 партий.
-function performance() {
+function matchRating() {
   const n = match.win[0] + match.win[1] + match.draw, elo = match.names.map(ratingOf);
   if (n < 4) return '';
   const part = Math.min(Math.max((match.win[0] + match.draw / 2) / n, .5 / n), 1 - .5 / n), diff = Math.round(-400 * Math.log10(1 / part - 1));
@@ -408,6 +408,11 @@ function setMode(next) {
 }
 $('tab-play').onclick = () => setMode('play');
 $('tab-match').onclick = () => setMode('match');
+// Кнопки на цветных экранах.
+window.Game = {
+  play(level) { setMode('play'); $('p-level').value = level; $('fen').value = ''; labels(); $('f-play').requestSubmit(); },
+  match() { setMode('match'); if (!match || match.done) $('f-match').requestSubmit(); },
+};
 for (const id of ['p-engine', 'm-a', 'm-b']) $(id).onchange = () => {
   if (mode === 'play') players[human === 'w' ? 'b' : 'w'] = Engines.get($('p-engine').value).name;
   else if (!match || match.done) players = { w: Engines.get($('m-a').value).name, b: Engines.get($('m-b').value).name };
@@ -436,11 +441,11 @@ $('drop').ondrop = (e) => { e.preventDefault(); $('drop').classList.remove('over
 /* ---------- память и запуск ---------- */
 const FIELDS = ['p-engine', 'p-level', 'p-color', 'p-time', 'm-a', 'm-b', 'm-time', 'm-games'], CHECKS = ['p-book', 'm-book'];
 function save() {
-  try { localStorage.setItem('fibird', JSON.stringify({ fields: Object.fromEntries(FIELDS.map((f) => [f, $(f).value])), checks: Object.fromEntries(CHECKS.map((f) => [f, $(f).checked])), game: mode === 'play' ? { start, human, flipped, moves: moves.map((m) => m.uci), resigned: reason === 'соперник сдался' } : null })); } catch {}
+  try { localStorage.setItem('crowply', JSON.stringify({ fields: Object.fromEntries(FIELDS.map((f) => [f, $(f).value])), checks: Object.fromEntries(CHECKS.map((f) => [f, $(f).checked])), game: mode === 'play' ? { start, human, flipped, moves: moves.map((m) => m.uci), resigned: reason === 'соперник сдался' } : null })); } catch {}
 }
 function load() {
   try {
-    const s = JSON.parse(localStorage.getItem('fibird') || '{}');
+    const s = JSON.parse(localStorage.getItem('crowply') || localStorage.getItem('fibird')?.replaceAll('fibird', 'crowply') || '{}');
     for (const [k, v] of Object.entries(s.fields || {})) if (FIELDS.includes(k) && ($(k).tagName !== 'SELECT' || [...$(k).options].some((o) => o.value === v))) $(k).value = v;
     for (const f of CHECKS) if (typeof s.checks?.[f] === 'boolean') $(f).checked = s.checks[f];
     if (s.game?.moves.length && !s.game.resigned) { reset(s.game.start); human = s.game.human; flipped = s.game.flipped; s.game.moves.every((m) => push(m)); }
@@ -452,6 +457,7 @@ function load() {
   $('up-msg').textContent = local ? 'Любой UCI-движок: .exe вместе с его файлами .nnue или .dll, либо .js и .wasm.' : 'Здесь подойдут .js и .wasm. Движки .exe работают на сайте, запущенном с компьютера.';
   const name = Engines.get($('p-engine').value).name;
   players = human === 'w' ? { w: 'Ты', b: name } : { w: name, b: 'Ты' };
+  if (moves.length && !result) $('go-game').textContent = 'Продолжить партию';
   refresh(); reply();
   JUDGES.forEach(judge);
   new ResizeObserver(drawChart).observe($('chart'));

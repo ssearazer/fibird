@@ -98,7 +98,7 @@ class Uci {
     });
     return { best: last.split(/\s+/)[1], lines: lines.filter(Boolean), book };
   }
-  get hasBook() { return /^FIBird/i.test(this.name); }
+  get hasBook() { return /^(Crowply|FIBird)/i.test(this.name); }
   // Включает или выключает дебютную книгу; чужие движки не трогает.
   useBook(on) {
     if (!this.hasBook || this.bookOn === on) return;
@@ -123,7 +123,7 @@ const fetchFiles = async (js, wasm) => {
 
 // Примерный рейтинг (Elo по шкале CCRL Blitz, одно ядро). Первое совпадение по названию побеждает.
 const RATINGS = [
-  [/^FIBird 1/i, 3350], [/^FIBird 2/i, 3500], [/^FIBird/i, 3630],
+  [/^FIBird 1/i, 3350], [/^FIBird 2/i, 3500], [/^(Crowply|FIBird)/i, 3600],
   [/stockfish.*(lite|wasm)/i, 3600], [/stockfish\D*19/i, 3793], [/stockfish\D*18/i, 3773], [/stockfish\D*17/i, 3775],
   [/stockfish\D*16/i, 3762], [/stockfish\D*15/i, 3742], [/^stockfish/i, 3700],
   [/torch/i, 3756], [/obsidian/i, 3749], [/caissa/i, 3751], [/viridithas/i, 3751], [/igel/i, 3748], [/clover/i, 3727],
@@ -136,7 +136,7 @@ const withRating = (name) => { const r = ratingOf(name); return r ? `${name} ≈
 // Список доступных движков. open() каждый раз запускает отдельный экземпляр.
 const Engines = {
   list: [
-    { id: 'fibird', name: 'FIBird', files: ['fibird.js', 'fibird.wasm'], book: 'fibird.bin' },
+    { id: 'crowply', name: 'Crowply', files: ['crowply.js', 'crowply.wasm'], book: 'crowply.bin' },
     { id: 'stockfish', name: 'Stockfish 19 Lite', files: ['stockfish.js', 'stockfish.wasm'] },
   ],
   get(id) { return this.list.find((e) => e.id === id) || this.list[0]; },
@@ -190,7 +190,7 @@ const Engines = {
       }
     }
     if (wasm) throw new Error('к файлу .wasm нужен его .js, выбери оба сразу');
-    if (!local) throw new Error('.exe в браузере не запустить. Скачай FIBird на компьютер и открой сайт через start.bat');
+    if (!local) throw new Error('.exe в браузере не запустить. Скачай Crowply на компьютер и открой сайт через start.bat');
     let last;
     const batch = Date.now().toString(36);
     // Сначала соседние файлы (сети, библиотеки), затем сам движок.

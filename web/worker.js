@@ -5,8 +5,8 @@ Module.print = Module.printErr = (line) => postMessage(line);
 Module.onRuntimeInitialized = () => {
   const run = (data) => {
     if (data && data.book) {
-      FS.writeFile('/fibird.bin', new Uint8Array(data.book));
-      data = 'setoption name BookFile value /fibird.bin';
+      FS.writeFile('/crowply.bin', new Uint8Array(data.book));
+      data = 'setoption name BookFile value /crowply.bin';
     }
     Module.ccall('command', null, ['string'], [String(data)]);
   };

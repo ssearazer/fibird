@@ -1,4 +1,4 @@
-"""Локальный сайт FIBird: раздаёт страницу и запускает UCI-движки с этого компьютера.
+"""Локальный сайт Crowply: раздаёт страницу и запускает UCI-движки с этого компьютера.
 
 Запуск: python server.py [порт]. Нужен только Python 3.8+, без дополнительных пакетов.
 Сервер доступен только с этого компьютера и запускает лишь движки из папки engines.
@@ -22,8 +22,8 @@ ROOT = Path(__file__).resolve().parent
 SITE, ENGINES = ROOT / "site", ROOT / "engines"
 TOKEN = secrets.token_urlsafe(24)
 MAX_UPLOAD = 1 << 30
-MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
-        ".wasm": "application/wasm", ".bin": "application/octet-stream", ".txt": "text/plain; charset=utf-8"}
+MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml",
+        ".wasm": "application/wasm", ".woff2": "font/woff2", ".bin": "application/octet-stream", ".txt": "text/plain; charset=utf-8"}
 sessions = {}
 lock = threading.Lock()
 
@@ -235,12 +235,12 @@ class Server(http.server.ThreadingHTTPServer):
 
 def main():
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
-    own = ENGINES / "fibird" / ("FIBird.exe" if os.name == "nt" else "fibird")
+    own = ENGINES / "crowply" / ("Crowply.exe" if os.name == "nt" else "crowply")
     if own.is_file() and not (own.parent / "engine.json").exists():
         try:
             register(own)
         except ValueError as e:
-            print("FIBird:", e)
+            print("Crowply:", e)
     for candidate in range(port, port + 20):
         try:
             server = Server(("127.0.0.1", candidate), Handler)
@@ -250,8 +250,8 @@ def main():
     else:
         sys.exit("Нет свободного порта")
     address = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"FIBird работает: {address}\nЧтобы остановить, закрой это окно или нажми Ctrl+C.", flush=True)
-    if "FIBIRD_NO_BROWSER" not in os.environ:
+    print(f"Crowply работает: {address}\nЧтобы остановить, закрой это окно или нажми Ctrl+C.", flush=True)
+    if "CROWPLY_NO_BROWSER" not in os.environ:
         webbrowser.open(address)
     try:
         server.serve_forever()

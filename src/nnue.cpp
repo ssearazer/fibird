@@ -13,21 +13,21 @@
 alignas(64) static const unsigned char networkBytes[] = {
 #include NETWORK_ARRAY
 };
-static const nnue::Weights& fibirdNetwork = *reinterpret_cast<const nnue::Weights*>(networkBytes);
+static const nnue::Weights& crowplyNetwork = *reinterpret_cast<const nnue::Weights*>(networkBytes);
 #else
 #ifdef __APPLE__
 #define NET_SECTION ".const_data\n"
-#define NET_SYMBOL "_fibirdNetwork"
+#define NET_SYMBOL "_crowplyNetwork"
 #else
 #ifdef _WIN32
 #define NET_SECTION ".section .rdata,\"dr\"\n"
 #else
 #define NET_SECTION ".section .rodata\n"
 #endif
-#define NET_SYMBOL "fibirdNetwork"
+#define NET_SYMBOL "crowplyNetwork"
 #endif
 asm(NET_SECTION ".balign 64\n.globl " NET_SYMBOL "\n" NET_SYMBOL ":\n.incbin \"" NETWORK_PATH "\"\n.byte 0\n.text\n");
-extern "C" const nnue::Weights fibirdNetwork;
+extern "C" const nnue::Weights crowplyNetwork;
 #endif
 
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
@@ -37,13 +37,13 @@ extern "C" const nnue::Weights fibirdNetwork;
 static const nnue::Weights& network = []() -> const nnue::Weights& {
     constexpr std::size_t PAGE = 2 << 20, bytes = (sizeof(nnue::Weights) + PAGE - 1) / PAGE * PAGE;
     void* p = std::aligned_alloc(PAGE, bytes);
-    if (!p) return fibirdNetwork;
+    if (!p) return crowplyNetwork;
     madvise(p, bytes, MADV_HUGEPAGE);
-    std::memcpy(p, &fibirdNetwork, sizeof(nnue::Weights));
+    std::memcpy(p, &crowplyNetwork, sizeof(nnue::Weights));
     return *static_cast<const nnue::Weights*>(p);
 }();
 #else
-static const nnue::Weights& network = fibirdNetwork;
+static const nnue::Weights& network = crowplyNetwork;
 #endif
 
 namespace nnue {
